@@ -1,12 +1,15 @@
 import express from "express";
 import { isAuth, isMerchant } from "../middlewares/isAuth.js";
-import { assignRiderToOrder, confirmOrderPayment, createOrder, fetchBusinessOrders, fetchOrderForPayment, fetchSingleOrder, getCurrentOrdersForRider, getMerchantEarnings, getMyOrders, getRiderEarnings, updateOrderStatus, updateOrderStatusRider } from "../controllers/order.js";
+import { assignRiderToOrder, confirmOrderPayment, createOrder, fetchBusinessOrders, fetchOrderForPayment, fetchSingleOrder, getCodCashBalanceInternal, getCurrentOrdersForRider, getMerchantEarnings, getMyOrders, getRiderEarnings, requestCodDeliveryOtpInternal, updateOrderStatus, updateOrderStatusRider, verifyCodDeliveryOtpInternal } from "../controllers/order.js";
 
 const router = express.Router();
 
 router.post("/new", isAuth, createOrder);
 router.get("/earnings/merchant", isAuth, isMerchant, getMerchantEarnings);
 router.get("/earnings/rider", isAuth, getRiderEarnings);
+router.get("/internal/cod/cash", getCodCashBalanceInternal);
+router.post("/internal/cod/request-otp", requestCodDeliveryOtpInternal);
+router.post("/internal/cod/verify-otp", verifyCodDeliveryOtpInternal);
 router.get("/payment/:orderId", fetchOrderForPayment);
 router.post("/payment/confirm", confirmOrderPayment);
 router.get("/all/:businessId", isAuth, isMerchant, fetchBusinessOrders);

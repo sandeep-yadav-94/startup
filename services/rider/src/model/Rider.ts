@@ -21,6 +21,9 @@ export interface IRider extends Document {
   };
   isAvailble : boolean;
   isBusy : boolean;
+  cashFrozen : boolean;
+  cashHeld : number;
+  codEarningsDue : number;
   lastActiveAt : Date;
   createdAt :Date;
   updatedAt : Date;
@@ -105,6 +108,20 @@ const schema = new Schema<IRider>(
     isBusy : {
       type : Boolean,
       default : false,
+    },
+    cashFrozen : {
+      type : Boolean,
+      default : false,
+    },
+    cashHeld : {
+      type : Number,
+      default : 0,
+      min : 0,
+    },
+    codEarningsDue : {
+      type : Number,
+      default : 0,
+      min : 0,
     },
     lastActiveAt : {
       type : Date,

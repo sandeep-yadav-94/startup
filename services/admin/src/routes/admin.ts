@@ -1,9 +1,11 @@
 import { Router } from "express";
 import {
+  getCodRemittanceOverview,
   getDashboardOverview,
   getOrderDetails,
   getSettlementOverview,
   getVerificationOverview,
+  recordCodRemittance,
   recordSettlement,
   updateBusinessVerification,
   updateRiderVerification,
@@ -16,6 +18,8 @@ router.use(isAdmin);
 router.get("/dashboard", getDashboardOverview);
 router.get("/settlements", getSettlementOverview);
 router.post("/settlements", recordSettlement);
+router.get("/cod-remittances", getCodRemittanceOverview);
+router.post("/cod-remittances", recordCodRemittance);
 router.get("/orders/:id", getOrderDetails);
 router.get("/verification", getVerificationOverview);
 router.patch("/businesses/:id/verification", updateBusinessVerification);

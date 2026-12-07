@@ -113,9 +113,11 @@ export interface IOrder {
     reachedAt?: string | null;
     pickedUpAt?: string | null;
     deliveredAt?: string | null;
-    paymentMethod:"razorpay";
+    paymentMethod:"razorpay" | "cod";
     paymentStatus:"pending" | "paid" | "failed";
-    expiresAt: Date;
+    deliveryOtp?: string;
+    codCashCollectedAt?: string | null;
+    expiresAt?: Date | null;
     createdAt : Date;
     updatedAt: Date;
 }

@@ -36,9 +36,21 @@ export interface IRider extends Document {
   isVerified: boolean;
   isAvailble: boolean;
   isBusy?: boolean;
+  cashHeld?: number;
+  codEarningsDue?: number;
+  cashFrozen?: boolean;
   lastActiveAt?: Date;
   updatedAt?: Date;
   createdAt: Date;
+}
+
+export interface ICodRemittance extends Document {
+  riderUserId: string;
+  cashReceivedAmount: number;
+  riderEarningsPaidAmount: number;
+  reference: string;
+  recordedBy: string;
+  recordedAt: Date;
 }
 
 export interface ISettlement extends Document {
@@ -104,6 +116,19 @@ const businessSchema = new Schema<IBusiness>({}, { strict: false });
 const riderSchema = new Schema<IRider>({}, { strict: false });
 const userSchema = new Schema<IUser>({}, { strict: false });
 const orderSchema = new Schema<IAdminOrder>({}, { strict: false });
+const codRemittanceSchema = new Schema<ICodRemittance>(
+  {
+    riderUserId: { type: String, required: true },
+    cashReceivedAmount: { type: Number, required: true, min: 0 },
+    riderEarningsPaidAmount: { type: Number, required: true, min: 0 },
+    reference: { type: String, required: true, trim: true },
+    recordedBy: { type: String, required: true },
+    recordedAt: { type: Date, required: true, default: Date.now },
+  },
+  { timestamps: false },
+);
+codRemittanceSchema.index({ reference: 1 }, { unique: true });
+
 const settlementSchema = new Schema<ISettlement>(
   {
     entityType: { type: String, enum: ["merchant", "rider"], required: true },
@@ -127,3 +152,4 @@ export const Rider = mongoose.model<IRider>("AdminRider", riderSchema, "riders")
 export const User = mongoose.model<IUser>("AdminUser", userSchema, "users");
 export const Order = mongoose.model<IAdminOrder>("AdminOrder", orderSchema, "orders");
 export const Settlement = mongoose.model<ISettlement>("Settlement", settlementSchema, "settlements");
+export const CodRemittance = mongoose.model<ICodRemittance>("CodRemittance", codRemittanceSchema, "codRemittances");

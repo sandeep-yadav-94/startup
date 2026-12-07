@@ -32,9 +32,16 @@ export interface IOrder extends Document {
     reachedAt?: Date | null;
     pickedUpAt?: Date | null;
     deliveredAt?: Date | null;
-    paymentMethod:"razorpay";
+    paymentMethod:"razorpay" | "cod";
     paymentStatus:"pending" | "paid" | "failed";
-    expiresAt: Date;
+    codOtpIssuedAt?: Date | null;
+    codOtpAttempts?: number;
+    codOtpVerifiedAt?: Date | null;
+    codCashCollectedAt?: Date | null;
+    codCashRemittedAt?: Date | null;
+    codRiderEarningPaidAt?: Date | null;
+    codCashRemittanceReference?: string | null;
+    expiresAt?: Date | null;
     createdAt : Date;
     updatedAt: Date;
 }
@@ -192,7 +199,7 @@ const OrderSchema = new Schema<IOrder>(
 
         paymentMethod:{
             type:String,
-            enum:["razorpay"],
+            enum:["razorpay", "cod"],
             required:true,
         },
 
@@ -200,6 +207,41 @@ const OrderSchema = new Schema<IOrder>(
             type:String,
             enum:["pending","paid","failed"],
             default:"pending",
+        },
+
+        codOtpIssuedAt:{
+            type:Date,
+            default:null,
+        },
+
+        codOtpAttempts:{
+            type:Number,
+            default:0,
+        },
+
+        codOtpVerifiedAt:{
+            type:Date,
+            default:null,
+        },
+
+        codCashCollectedAt:{
+            type:Date,
+            default:null,
+        },
+
+        codCashRemittedAt:{
+            type:Date,
+            default:null,
+        },
+
+        codRiderEarningPaidAt:{
+            type:Date,
+            default:null,
+        },
+
+        codCashRemittanceReference:{
+            type:String,
+            default:null,
         },
 
         expiresAt:{

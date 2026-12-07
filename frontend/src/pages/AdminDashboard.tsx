@@ -127,6 +127,15 @@ interface SettlementPayee {
   upiQrCode: string | null;
 }
 
+interface CodRiderAccount {
+  riderUserId: string;
+  name: string;
+  phoneNumber: string;
+  cashHeld: number;
+  codEarningsDue: number;
+  cashFrozen: boolean;
+}
+
 interface SettlementOverview {
   window: { start: string; end: string };
   windows: Array<{ start: string; end: string; closed: boolean }>;
@@ -301,6 +310,10 @@ const AdminDashboard = () => {
   const [settlementLoading, setSettlementLoading] = useState(true);
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const [settlementAction, setSettlementAction] = useState<string | null>(null);
+  const [codRiders, setCodRiders] = useState<CodRiderAccount[]>([]);
+  const [codLoading, setCodLoading] = useState(true);
+  const [codError, setCodError] = useState<string | null>(null);
+  const [codAction, setCodAction] = useState<string | null>(null);
 
   const fetchDashboard = useCallback(async (days: number) => {
     setDashboardLoading(true);
@@ -374,6 +387,49 @@ const AdminDashboard = () => {
   useEffect(() => {
     void Promise.resolve().then(() => fetchSettlements(settlementStart));
   }, [fetchSettlements, settlementStart]);
+
+  const fetchCodRemittances = useCallback(async () => {
+    setCodLoading(true);
+    setCodError(null);
+    try {
+      const { data } = await axios.get<{ riders: CodRiderAccount[] }>(
+        `${adminService}/api/admin/cod-remittances`,
+        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+      );
+      setCodRiders(data.riders);
+    } catch (error: unknown) {
+      setCodError(getErrorMessage(error));
+    } finally {
+      setCodLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void Promise.resolve().then(fetchCodRemittances);
+  }, [fetchCodRemittances]);
+
+  const recordCodRemittance = async (
+    rider: CodRiderAccount,
+    cashReceived: boolean,
+    riderEarningsPaid: boolean,
+    reference: string,
+  ) => {
+    setCodAction(rider.riderUserId);
+    try {
+      await axios.post(
+        `${adminService}/api/admin/cod-remittances`,
+        { riderUserId: rider.riderUserId, cashReceived, riderEarningsPaid, reference },
+        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+      );
+      toast.success("COD cash and rider payout record saved.");
+      await fetchCodRemittances();
+      await fetchSettlements(settlementStart);
+    } catch (error: unknown) {
+      toast.error(getErrorMessage(error));
+    } finally {
+      setCodAction(null);
+    }
+  };
 
   const settlePayee = async (
     payee: SettlementPayee,
@@ -452,9 +508,9 @@ const AdminDashboard = () => {
       <header className="border-b border-white/10 bg-[#25211D] text-white">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-4 px-4 py-5 sm:px-7">
           <div className="flex items-center gap-3">
-            <img src={logo} alt="SanX logo" className="h-11 w-11 rounded-2xl bg-white object-contain p-1" />
+            <img src={logo} alt="ProneX logo" className="h-11 w-11 rounded-2xl bg-white object-contain p-1" />
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#DDA77D]">SanX</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.18em] text-[#DDA77D]">ProneX</p>
               <h1 className="text-xl font-semibold">Admin workspace</h1>
             </div>
           </div>
@@ -540,6 +596,15 @@ const AdminDashboard = () => {
           onSettle={settlePayee}
         />
 
+        <CodRemittanceConsole
+          riders={codRiders}
+          loading={codLoading}
+          error={codError}
+          actionId={codAction}
+          onRefresh={() => void fetchCodRemittances()}
+          onRecord={recordCodRemittance}
+        />
+
         <OrderLookup />
 
         <section className="flex flex-col justify-between gap-3 pt-2 sm:flex-row sm:items-end">
@@ -548,7 +613,7 @@ const AdminDashboard = () => {
             <h3 className="mt-1 text-2xl font-semibold" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>
               Verification center
             </h3>
-            <p className="mt-1 text-sm text-[#746C63]">Review business and rider profiles before they join the SanX network.</p>
+            <p className="mt-1 text-sm text-[#746C63]">Review business and rider profiles before they join the ProneX network.</p>
           </div>
           <button
             type="button"
@@ -714,6 +779,78 @@ const AdminDashboard = () => {
   );
 };
 
+const CodRemittanceConsole = ({
+  riders,
+  loading,
+  error,
+  actionId,
+  onRefresh,
+  onRecord,
+}: {
+  riders: CodRiderAccount[];
+  loading: boolean;
+  error: string | null;
+  actionId: string | null;
+  onRefresh: () => void;
+  onRecord: (rider: CodRiderAccount, cashReceived: boolean, riderEarningsPaid: boolean, reference: string) => Promise<void>;
+}) => (
+  <section className="space-y-4 rounded-3xl border border-[#E8E2D9] bg-white p-5 shadow-sm sm:p-7">
+    <div className="flex items-start justify-between gap-3">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#AF6028]">Cash on delivery · office ledger</p>
+        <h3 className="mt-1 text-2xl font-semibold text-[#302A24]">Rider cash remittances</h3>
+        <p className="mt-1 text-sm text-[#746C63]">Record the cash actually received from the rider and separately confirm any COD delivery earnings paid out to them.</p>
+      </div>
+      <button type="button" onClick={onRefresh} disabled={loading} className="min-h-10 rounded-xl border border-[#E2DDD5] px-3 text-sm disabled:opacity-60">Refresh</button>
+    </div>
+    {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
+    {loading ? <p className="text-sm text-[#746C63]">Loading rider cash balances…</p> : riders.length === 0 ? <p className="rounded-xl bg-[#F8F6F2] p-4 text-sm text-[#746C63]">No riders currently have COD cash or earnings outstanding.</p> : (
+      <div className="grid gap-3 lg:grid-cols-2">
+        {riders.map((rider) => (
+          <CodRemittanceCard key={rider.riderUserId} rider={rider} loading={actionId === rider.riderUserId} onRecord={onRecord} />
+        ))}
+      </div>
+    )}
+  </section>
+);
+
+const CodRemittanceCard = ({
+  rider,
+  loading,
+  onRecord,
+}: {
+  rider: CodRiderAccount;
+  loading: boolean;
+  onRecord: (rider: CodRiderAccount, cashReceived: boolean, riderEarningsPaid: boolean, reference: string) => Promise<void>;
+}) => {
+  const [cashReceived, setCashReceived] = useState(false);
+  const [riderEarningsPaid, setRiderEarningsPaid] = useState(false);
+  const [reference, setReference] = useState("");
+  const canSubmit = (cashReceived && rider.cashHeld > 0) || (riderEarningsPaid && rider.codEarningsDue > 0);
+
+  return (
+    <form className="space-y-3 rounded-2xl border border-[#E8E2D9] p-4" onSubmit={(event) => {
+      event.preventDefault();
+      if (!canSubmit || reference.trim().length < 4) return;
+      if (!window.confirm(`Confirm the office received ${formatSettlementMoney(cashReceived ? rider.cashHeld : 0)} cash and paid ${formatSettlementMoney(riderEarningsPaid ? rider.codEarningsDue : 0)} to ${rider.name}?`)) return;
+      void onRecord(rider, cashReceived, riderEarningsPaid, reference.trim());
+    }}>
+      <div className="flex items-start justify-between gap-3">
+        <div><h4 className="font-semibold text-[#302A24]">{rider.name}</h4><p className="text-xs text-[#8B8177]">{rider.phoneNumber}</p></div>
+        {rider.cashFrozen && <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">ID frozen</span>}
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-sm">
+        <div className="rounded-xl bg-[#F8F6F2] p-3"><p className="text-xs text-[#8B8177]">Cash rider owes office</p><p className="mt-1 font-semibold">{formatSettlementMoney(rider.cashHeld)}</p></div>
+        <div className="rounded-xl bg-[#F8F6F2] p-3"><p className="text-xs text-[#8B8177]">COD rider earnings due</p><p className="mt-1 font-semibold">{formatSettlementMoney(rider.codEarningsDue)}</p></div>
+      </div>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cashReceived} disabled={rider.cashHeld <= 0} onChange={(event) => setCashReceived(event.target.checked)} /> Office received the COD cash</label>
+      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riderEarningsPaid} disabled={rider.codEarningsDue <= 0} onChange={(event) => setRiderEarningsPaid(event.target.checked)} /> Rider was paid these COD earnings in cash</label>
+      <input value={reference} onChange={(event) => setReference(event.target.value)} minLength={4} maxLength={100} required placeholder="Receipt / payout reference" className="min-h-10 w-full rounded-lg border border-[#E2DDD5] px-3 text-sm" />
+      <button type="submit" disabled={loading || !canSubmit || reference.trim().length < 4} className="min-h-10 w-full rounded-lg bg-[#557A69] px-3 text-sm font-bold text-white disabled:opacity-50">{loading ? "Recording…" : "Record checked actions"}</button>
+    </form>
+  );
+};
+
 const SettlementConsole = ({
   data,
   selectedStart,
@@ -741,7 +878,7 @@ const SettlementConsole = ({
           Earnings & settlements
         </h3>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-[#746C63]">
-          Only paid and delivered orders count. Business day runs 10:40 PM to 10:40 PM Asia/Kolkata. Transfer funds outside SanX first, then enter the UTR/reference to record settlement.
+          Only paid and delivered orders count. Business day runs 10:40 PM to 10:40 PM Asia/Kolkata. Transfer funds outside ProneX first, then enter the UTR/reference to record settlement.
         </p>
       </div>
       <div className="flex flex-wrap gap-2">

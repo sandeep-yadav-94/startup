@@ -34,7 +34,7 @@ const Navbar = () => {
           className="inline-flex cursor-pointer items-center gap-2 text-2xl font-bold text-[#E23744]"
         >
           <img src={logo} alt="" className="h-8 w-8 object-contain" />
-          SanX
+          ProneX
         </Link>
 
         <div className="flex items-center gap-4">

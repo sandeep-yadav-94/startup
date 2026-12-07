@@ -1,16 +1,147 @@
 import axios from "axios";
+import { createHmac, timingSafeEqual } from "node:crypto";
+import mongoose from "mongoose";
 import { AuthenticatedRequest } from "../middlewares/isAuth.js";
 import TryCatch from "../middlewares/trycatch.js";
 import Address from "../models/Address.js";
 import business, { IBusiness } from "../models/business.js";
 import Cart from "../models/Cart.js";
 import Order, { type IOrder } from "../models/Order.js";
+import Rider from "../models/Rider.js";
 import { IServiceList } from "../models/ServiceList.js";
 import { publishEvent } from "../config/order.publisher.js";
 import Settlement from "../models/Settlement.js";
 import { getCurrentEarningWindow } from "../config/earningWindow.js";
 
 const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
+const COD_CASH_WARNING_LIMIT = 600;
+const COD_CASH_FREEZE_LIMIT = 1000;
+const COD_OTP_EXPIRY_MS = 15 * 60 * 1000;
+const COD_OTP_MAX_ATTEMPTS = 5;
+
+const createCodOtp = (orderId: string, issuedAt: Date) => {
+    const secret = process.env.COD_OTP_SECRET || process.env.JWT_SECRET;
+    if (!secret) throw new Error("COD OTP secret is not configured");
+    const digest = createHmac("sha256", secret).update(`${orderId}:${issuedAt.getTime()}`).digest();
+    return String(digest.readUInt32BE(0) % 10000).padStart(4, "0");
+};
+
+const isCodOtpValid = (orderId: string, issuedAt: Date, submittedOtp: string) => {
+    const expected = Buffer.from(createCodOtp(orderId, issuedAt));
+    const supplied = Buffer.from(submittedOtp);
+    return expected.length === supplied.length && timingSafeEqual(expected, supplied);
+};
+
+export const getCodCashBalanceInternal = TryCatch(async (req, res) => {
+    if (req.headers["x-internal-key"] !== process.env.INTERNAL_SERVICE_KEY) {
+        return res.status(403).json({ message: "Unauthorized" });
+    }
+    const riderUserId = typeof req.query.riderUserId === "string" ? req.query.riderUserId : "";
+    if (!riderUserId) return res.status(400).json({ message: "Rider user ID is required" });
+    const rider = await Rider.findOne({ userId: riderUserId }).lean();
+    if (!rider) return res.status(404).json({ message: "Rider not found" });
+    return res.json({
+        cashHeld: roundMoney(rider.cashHeld ?? 0),
+        codEarningsDue: roundMoney(rider.codEarningsDue ?? 0),
+        cashFrozen: Boolean(rider.cashFrozen),
+        warningLimit: COD_CASH_WARNING_LIMIT,
+        freezeLimit: COD_CASH_FREEZE_LIMIT,
+    });
+});
+
+export const requestCodDeliveryOtpInternal = TryCatch(async (req, res) => {
+    if (req.headers["x-internal-key"] !== process.env.INTERNAL_SERVICE_KEY) {
+        return res.status(403).json({ message: "Unauthorized" });
+    }
+    const { orderId, riderUserId } = req.body as { orderId?: unknown; riderUserId?: unknown };
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId) || typeof riderUserId !== "string") {
+        return res.status(400).json({ message: "A valid COD order and rider are required" });
+    }
+    const order = await Order.findOne({
+        _id: orderId,
+        riderUserId,
+        paymentMethod: "cod",
+        status: "picked_up",
+        paymentStatus: "pending",
+    });
+    if (!order) return res.status(409).json({ message: "COD order is not awaiting delivery confirmation" });
+    const now = new Date();
+    if (order.codOtpIssuedAt && (order.codOtpAttempts ?? 0) < COD_OTP_MAX_ATTEMPTS && now.getTime() - order.codOtpIssuedAt.getTime() < COD_OTP_EXPIRY_MS) {
+        return res.status(409).json({ message: "A delivery OTP is already active" });
+    }
+    order.codOtpIssuedAt = now;
+    order.codOtpAttempts = 0;
+    order.codOtpVerifiedAt = null;
+    await order.save();
+    await emitOrderEvent(order, "order_update", { orderId, status: order.status });
+    return res.json({ message: "Delivery OTP is now available to the customer" });
+});
+
+export const verifyCodDeliveryOtpInternal = TryCatch(async (req, res) => {
+    if (req.headers["x-internal-key"] !== process.env.INTERNAL_SERVICE_KEY) {
+        return res.status(403).json({ message: "Unauthorized" });
+    }
+    const { orderId, riderUserId, otp } = req.body as { orderId?: unknown; riderUserId?: unknown; otp?: unknown };
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId) || typeof riderUserId !== "string" || typeof otp !== "string" || !/^\d{4}$/.test(otp)) {
+        return res.status(400).json({ message: "Enter the four-digit customer OTP" });
+    }
+    const order = await Order.findOne({ _id: orderId, riderUserId, paymentMethod: "cod", status: "picked_up", paymentStatus: "pending" });
+    if (!order || !order.codOtpIssuedAt) return res.status(409).json({ message: "Request a current delivery OTP first" });
+    if ((order.codOtpAttempts ?? 0) >= COD_OTP_MAX_ATTEMPTS) return res.status(429).json({ message: "OTP attempts exceeded; request a new OTP" });
+    if (Date.now() - order.codOtpIssuedAt.getTime() >= COD_OTP_EXPIRY_MS) return res.status(410).json({ message: "Delivery OTP expired; request a new one" });
+    if (!isCodOtpValid(orderId, order.codOtpIssuedAt, otp)) {
+        await Order.updateOne({ _id: orderId, riderUserId, paymentMethod: "cod", status: "picked_up", paymentStatus: "pending", codOtpIssuedAt: order.codOtpIssuedAt, codOtpAttempts: { $lt: COD_OTP_MAX_ATTEMPTS } }, { $inc: { codOtpAttempts: 1 } });
+        return res.status(400).json({ message: "Incorrect delivery OTP" });
+    }
+
+    const session = await mongoose.startSession();
+    let completedOrder: IOrder | null = null;
+    let cashHeld = 0;
+    try {
+        await session.withTransaction(async () => {
+            const orderToComplete = await Order.findById(orderId).session(session);
+            if (
+                !orderToComplete ||
+                orderToComplete.riderUserId !== riderUserId ||
+                orderToComplete.paymentMethod !== "cod" ||
+                orderToComplete.paymentStatus !== "pending" ||
+                orderToComplete.status !== "picked_up" ||
+                orderToComplete.codOtpIssuedAt?.getTime() !== order.codOtpIssuedAt?.getTime() ||
+                (orderToComplete.codOtpAttempts ?? 0) >= COD_OTP_MAX_ATTEMPTS
+            ) {
+                throw new Error("COD order changed during OTP verification");
+            }
+            orderToComplete.status = "delivered";
+            orderToComplete.paymentStatus = "paid";
+            orderToComplete.deliveredAt = new Date();
+            orderToComplete.codCashCollectedAt = new Date();
+            orderToComplete.codOtpVerifiedAt = new Date();
+            orderToComplete.expiresAt = null;
+            await orderToComplete.save({ session });
+            completedOrder = orderToComplete;
+            const rider = await Rider.findOneAndUpdate(
+                { userId: riderUserId },
+                { $inc: { cashHeld: completedOrder.totalAmount, codEarningsDue: completedOrder.deliveryFee } },
+                { new: true, session },
+            );
+            if (!rider) throw new Error("Rider profile not found while recording COD cash");
+            cashHeld = roundMoney(rider.cashHeld);
+            if (cashHeld >= COD_CASH_FREEZE_LIMIT) {
+                await Rider.updateOne({ _id: rider._id }, { $set: { cashFrozen: true, isAvailble: false } }, { session });
+            }
+        });
+    } catch (error) {
+        if (error instanceof Error && error.message === "COD order changed during OTP verification") {
+            return res.status(409).json({ message: "Delivery was confirmed by another request. Refresh the order." });
+        }
+        throw error;
+    } finally {
+        await session.endSession();
+    }
+    if (!completedOrder) return res.status(409).json({ message: "COD order could not be completed" });
+    await emitOrderEvent(completedOrder, "order_update", { orderId, status: "delivered", paymentStatus: "paid" });
+    return res.json({ message: "Cash collected and order delivered", order: completedOrder, cashHeld });
+});
 
 const getCompletedOrderEarnings = async (
     match: Record<string, unknown>,
@@ -90,10 +221,11 @@ export const getRiderEarnings = TryCatch(async (req: AuthenticatedRequest, res) 
 
     const { start, end } = getCurrentEarningWindow();
     const summary = await getCompletedOrderEarnings(
-        { riderUserId: user._id.toString() },
+        { riderUserId: user._id.toString(), paymentMethod: { $ne: "cod" } },
         start,
         end,
     );
+    const riderCash = await Rider.findOne({ userId: user._id.toString() }).lean();
     const settlement = await Settlement.findOne({
         entityType: "rider",
         entityId: user._id.toString(),
@@ -109,6 +241,11 @@ export const getRiderEarnings = TryCatch(async (req: AuthenticatedRequest, res) 
             earnings,
             settledAmount: settlement?.amount ?? 0,
             pendingSettlement: roundMoney(earnings - (settlement?.amount ?? 0)),
+            cashHeld: roundMoney(riderCash?.cashHeld ?? 0),
+            codEarningsDue: roundMoney(riderCash?.codEarningsDue ?? 0),
+            cashFrozen: Boolean(riderCash?.cashFrozen),
+            cashWarningLimit: COD_CASH_WARNING_LIMIT,
+            cashFreezeLimit: COD_CASH_FREEZE_LIMIT,
         },
     });
 });
@@ -176,9 +313,9 @@ export const createOrder = TryCatch(async(req:AuthenticatedRequest, res)=>{
 
     const {paymentMethod, addressId} = req.body;
 
-    if(!paymentMethod || !addressId){
+    if(!["razorpay", "cod"].includes(paymentMethod) || !addressId){
         return res.status(400).json({
-            message:"Please provide payment method and address id"
+            message:"Choose a supported payment method and provide a delivery address"
         })
     }
 
@@ -280,7 +417,7 @@ export const createOrder = TryCatch(async(req:AuthenticatedRequest, res)=>{
         riderAmount,
         paymentMethod,
         paymentStatus:"pending",
-        expiresAt,
+        ...(paymentMethod === "razorpay" ? { expiresAt } : {}),
         services: orderServices,
         subtotal,
         deliveryFee,
@@ -299,6 +436,10 @@ export const createOrder = TryCatch(async(req:AuthenticatedRequest, res)=>{
     await Cart.deleteMany({
         userId:user._id.toString()
     });
+
+    if (paymentMethod === "cod") {
+        await emitOrderEvent(order, "order:new", { orderId: order._id.toString() });
+    }
 
     res.json({
         message:"Order created successfully",
@@ -325,9 +466,9 @@ export const fetchOrderForPayment = TryCatch(async(req, res)=>{
         })
     }
 
-    if(order.paymentStatus !== "pending"){
+    if(order.paymentStatus !== "pending" || order.paymentMethod !== "razorpay"){
         return res.status(400).json({
-            message:"Order is already paid or cancelled"
+            message:"Order is not awaiting Razorpay payment"
         })
     }
 
@@ -355,7 +496,7 @@ export const confirmOrderPayment = TryCatch(async(req, res)=>{
     }
 
     const updatedOrder = await Order.findOneAndUpdate(
-        { _id: orderId, paymentStatus: "pending" },
+        { _id: orderId, paymentStatus: "pending", paymentMethod: "razorpay" },
         {
             $set: { paymentStatus: "paid", status: "placed" },
             $unset: { expiresAt: 1 },
@@ -406,7 +547,10 @@ export const fetchBusinessOrders = TryCatch(async(req:AuthenticatedRequest, res)
 
     const orders = await Order.find({
         businessId:businessId.toString(),
-        paymentStatus:"paid"
+        $or: [
+            { paymentStatus: "paid" },
+            { paymentMethod: "cod", paymentStatus: "pending" },
+        ],
     })
     .sort({createdAt:-1})
     .limit(limit ? parseInt(limit as string) : 0);
@@ -448,7 +592,7 @@ export const updateOrderStatus = TryCatch(async(req:AuthenticatedRequest, res)=>
             message:"Order not found"
         })
     }
-    if(order.paymentStatus !== "paid"){
+    if(order.paymentStatus !== "paid" && order.paymentMethod !== "cod"){
         return res.status(400).json({
             message:"Order is not paid yet"
         })
@@ -520,7 +664,10 @@ export const getMyOrders = TryCatch(async(req:AuthenticatedRequest, res)=>{
 
     const orders = await Order.find({
         userId:user._id.toString(),
-        paymentStatus:"paid"
+        $or: [
+            { paymentStatus: "paid" },
+            { paymentMethod: "cod", paymentStatus: "pending" },
+        ],
     })
     .sort({createdAt:-1});
 
@@ -559,6 +706,9 @@ export const fetchSingleOrder = TryCatch(async(req:AuthenticatedRequest, res)=>{
     res.json({
         order: {
             ...order.toObject(),
+            ...(user.role === "customer" && order.paymentMethod === "cod" && order.status === "picked_up" && order.codOtpIssuedAt && Date.now() - order.codOtpIssuedAt.getTime() < COD_OTP_EXPIRY_MS && (order.codOtpAttempts ?? 0) < COD_OTP_MAX_ATTEMPTS
+                ? { deliveryOtp: createCodOtp(order._id.toString(), order.codOtpIssuedAt) }
+                : {}),
             businessAddress: orderBusiness?.autoLocation?.formattedAddress || "Business address unavailable",
             businessLocation: businessCoordinates?.length === 2
                 ? { latitude: businessCoordinates[1], longitude: businessCoordinates[0] }
@@ -594,7 +744,7 @@ export const assignRiderToOrder = TryCatch(async(req, res) => {
     if (!order) {
         return res.status(404).json({ message: "Order not found" });
     }
-    if (order.paymentStatus !== "paid" || order.status !== "ready_for_rider") {
+    if ((order.paymentStatus !== "paid" && order.paymentMethod !== "cod") || order.status !== "ready_for_rider") {
         return res.status(409).json({ message: "Order is not ready to be accepted" });
     }
 
@@ -609,7 +759,7 @@ export const assignRiderToOrder = TryCatch(async(req, res) => {
     const orderUpdated = await Order.findOneAndUpdate(
         {
             _id: orderId,
-            paymentStatus: "paid",
+            paymentStatus: order.paymentMethod === "cod" ? "pending" : "paid",
             status: "ready_for_rider",
             riderId: null,
         },
@@ -740,6 +890,9 @@ export const updateOrderStatusRider = TryCatch(async(req,res)=> {
                     : null;
     if (!nextStatus) {
         return res.status(409).json({ message: "Order cannot be advanced from its current status" });
+    }
+    if (expectedStatus === "picked_up" && order.paymentMethod === "cod") {
+        return res.status(409).json({ message: "COD delivery must be completed using customer OTP verification" });
     }
 
     const transitionTime = new Date();

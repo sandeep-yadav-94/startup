@@ -82,7 +82,7 @@ const Checkout = () => {
 
   const grandTotal = subTotal + deliveryFee + platformFee;
 
-  const createOrder = async (paymentMethod: "razorpay") => {
+  const createOrder = async (paymentMethod: "razorpay" | "cod") => {
     if(!selectedAddressId) {
       alert("Please select an address");
       return;
@@ -109,6 +109,14 @@ const Checkout = () => {
     }
   }
 
+  const placeCodOrder = async () => {
+    const order = await createOrder("cod");
+    if (!order) return;
+    await fetchCart();
+    toast.success("Cash on delivery order placed");
+    navigate(`/orders/${order.orderId}`);
+  };
+
   const payWithRazorpay = async () => {
     try {
       setLoadingRazorpay(true);
@@ -128,7 +136,7 @@ const Checkout = () => {
         key,
         amount: Math.round(Number(totalAmount) * 100),
         currency: "INR",
-        name: "SanX Corp.",
+        name: "ProneX Corp.",
         image: logo,
         description: "Service booking Order Payment",
         order_id: razorpayOrderId,
@@ -256,8 +264,11 @@ const Checkout = () => {
       <div className="rounded-xl bg-white p-4 shadow-sm space-y-3">
         <h3 className="text-lg font-semibold">Payment Options</h3>
         <button disabled={!selectedAddressId || loadingRazorpay || creatingOrder} onClick={payWithRazorpay} className="w-full bg-blue-500 text-white py-2 px-4 rounded-lg hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center space-x-2">
-          {loadingRazorpay ? <BiLoader size={18} className="animate-spin"/> : <BiCreditCard size={18} />} Pay
-          </button>
+          {loadingRazorpay ? <BiLoader size={18} className="animate-spin"/> : <BiCreditCard size={18} />} Pay online
+        </button>
+        <button disabled={!selectedAddressId || loadingRazorpay || creatingOrder} onClick={() => void placeCodOrder()} className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2 text-gray-800 hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50">
+          {creatingOrder ? "Placing order…" : "Cash on delivery"}
+        </button>
       </div>
     </div>
   )

@@ -8,6 +8,8 @@ interface CurrentRiderOrder {
   _id: string;
   userId: string;
   riderUserId?: string | null;
+  status?: string;
+  paymentMethod?: "razorpay" | "cod";
 }
 
 const riderTypes = ["bike", "bicycle", "walking"] as const;
@@ -378,6 +380,11 @@ export const toggleRiderAvailability = TryCatch(
         message: "Rider is not verified by admin",
       })
     }
+    if (isAvailble && rider.cashFrozen) {
+      return res.status(423).json({
+        message: "Your rider ID is frozen. Please deposit the COD cash with the office before going online.",
+      });
+    }
 
     if (
       (typeof latitude !== "number" && typeof latitude !== "string") ||
@@ -488,6 +495,7 @@ export const acceptOrder = TryCatch(async(req:AuthenticatedRequest, res) => {
       userId: riderUserId,
       isAvailble: true,
       isVerified: true,
+      cashFrozen: { $ne: true },
       isBusy: { $ne: true },
     },
     { $set: { isBusy: true } },
@@ -587,7 +595,67 @@ export const acceptOrder = TryCatch(async(req:AuthenticatedRequest, res) => {
 
 
 
- export const updateOrderStatus = TryCatch(async(req:AuthenticatedRequest, res)=> {
+export const requestCodDeliveryOtp = TryCatch(async (req: AuthenticatedRequest, res) => {
+  const user = req.user;
+  const { orderId } = req.params;
+  if (!user || user.role !== "rider") {
+    return res.status(403).json({ message: "Only riders can request delivery OTPs" });
+  }
+  if (typeof orderId !== "string" || !/^[0-9a-fA-F]{24}$/.test(orderId)) {
+    return res.status(400).json({ message: "A valid order id is required" });
+  }
+  const rider = await Rider.findOne({ userId: user._id.toString() });
+  if (!rider) return res.status(404).json({ message: "Rider profile not found" });
+  const currentOrder = await getCurrentOrderForRider(rider._id.toString());
+  if (currentOrder?._id !== orderId || currentOrder.paymentMethod !== "cod" || currentOrder.status !== "picked_up") {
+    return res.status(409).json({ message: "Only your active COD delivery can request an OTP" });
+  }
+  try {
+    const { data } = await axios.post(
+      `${process.env.BUSINESS_SERVICE}/api/order/internal/cod/request-otp`,
+      { orderId, riderUserId: user._id.toString() },
+      { headers: { "x-internal-key": process.env.INTERNAL_SERVICE_KEY } },
+    );
+    return res.json(data);
+  } catch (error) {
+    const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
+    return res.status(axios.isAxiosError(error) ? error.response?.status ?? 502 : 502)
+      .json({ message: typeof message === "string" ? message : "Could not request the delivery OTP" });
+  }
+});
+
+export const verifyCodDeliveryOtp = TryCatch(async (req: AuthenticatedRequest, res) => {
+  const user = req.user;
+  const { orderId } = req.params;
+  const { otp } = req.body as { otp?: unknown };
+  if (!user || user.role !== "rider") {
+    return res.status(403).json({ message: "Only riders can verify delivery OTPs" });
+  }
+  if (typeof orderId !== "string" || !/^[0-9a-fA-F]{24}$/.test(orderId) || typeof otp !== "string" || !/^\d{4}$/.test(otp)) {
+    return res.status(400).json({ message: "Enter the four-digit customer OTP" });
+  }
+  const rider = await Rider.findOne({ userId: user._id.toString() });
+  if (!rider) return res.status(404).json({ message: "Rider profile not found" });
+  const currentOrder = await getCurrentOrderForRider(rider._id.toString());
+  if (currentOrder?._id !== orderId || currentOrder.paymentMethod !== "cod" || currentOrder.status !== "picked_up") {
+    return res.status(409).json({ message: "Only your active COD delivery can be verified" });
+  }
+  try {
+    const { data } = await axios.post(
+      `${process.env.BUSINESS_SERVICE}/api/order/internal/cod/verify-otp`,
+      { orderId, riderUserId: user._id.toString(), otp },
+      { headers: { "x-internal-key": process.env.INTERNAL_SERVICE_KEY } },
+    );
+    await Rider.updateOne({ _id: rider._id, isBusy: true }, { $set: { isBusy: false } });
+    return res.json(data);
+  } catch (error) {
+    const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
+    return res.status(axios.isAxiosError(error) ? error.response?.status ?? 502 : 502)
+      .json({ message: typeof message === "string" ? message : "Could not verify the delivery OTP" });
+  }
+});
+
+export const updateOrderStatus = TryCatch(async(req:AuthenticatedRequest, res)=> {
 
   const userId = req.user?._id;
   if(!userId){

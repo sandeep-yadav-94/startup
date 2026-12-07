@@ -19,7 +19,7 @@ export const startPaymentConsumer = async () => {
       }
       const { orderId} = event.data;
       const order = await Order.findOneAndUpdate(
-        { _id: orderId, paymentStatus: { $ne: "paid" } },
+        { _id: orderId, paymentMethod: "razorpay", paymentStatus: { $ne: "paid" } },
         {
           $set: { paymentStatus: "paid", status: "placed" },
           $unset: { expiresAt: 1 }

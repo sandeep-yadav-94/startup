@@ -3,7 +3,7 @@ import mongoose from "mongoose";
 import type { AdminRequest } from "../middlewares/isAdmin.js";
 import TryCatch from "../middlewares/trycatch.js";
 import { getCurrentEarningWindow, getWindowFromStart, isValidWindowStart, roundMoney } from "../config/earningWindow.js";
-import { Business, Order, Rider, Settlement, User } from "../models/entities.js";
+import { Business, CodRemittance, Order, Rider, Settlement, User } from "../models/entities.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MERCHANT_COMMISSION_RATE = 0.02;
@@ -43,7 +43,7 @@ const getSettlementAggregates = (start: Date, end: Date) => Order.aggregate<{
         { $group: { _id: "$businessId", grossSales: { $sum: "$subtotal" }, orderCount: { $sum: 1 } } },
       ],
       riders: [
-        { $match: { riderUserId: { $type: "string", $ne: "" } } },
+        { $match: { riderUserId: { $type: "string", $ne: "" }, paymentMethod: { $ne: "cod" } } },
         { $group: { _id: "$riderUserId", earnings: { $sum: "$deliveryFee" }, deliveryCount: { $sum: 1 } } },
       ],
       totals: [
@@ -607,6 +607,114 @@ export const getSettlementOverview = TryCatch(async (req: Request, res: Response
   });
 });
 
+export const getCodRemittanceOverview = TryCatch(async (_req: Request, res: Response) => {
+  const riders = await Rider.find({
+    $or: [
+      { cashHeld: { $gt: 0 } },
+      { codEarningsDue: { $gt: 0 } },
+      { cashFrozen: true },
+    ],
+  }).select("userId phoneNumber cashHeld codEarningsDue cashFrozen isAvailble").lean();
+  const users = await User.find({ _id: { $in: riders.map((rider) => rider.userId) } })
+    .select("name email")
+    .lean();
+  const usersById = new Map(users.map((user) => [user._id.toString(), user]));
+  return res.json({
+    riders: riders.map((rider) => ({
+      riderUserId: rider.userId,
+      name: usersById.get(rider.userId)?.name ?? "Rider",
+      phoneNumber: rider.phoneNumber,
+      cashHeld: roundMoney(rider.cashHeld ?? 0),
+      codEarningsDue: roundMoney(rider.codEarningsDue ?? 0),
+      cashFrozen: Boolean(rider.cashFrozen),
+    })),
+  });
+});
+
+export const recordCodRemittance = TryCatch(async (req: AdminRequest, res: Response) => {
+  const { riderUserId, cashReceived, riderEarningsPaid, reference } = req.body as {
+    riderUserId?: unknown;
+    cashReceived?: unknown;
+    riderEarningsPaid?: unknown;
+    reference?: unknown;
+  };
+  if (
+    typeof riderUserId !== "string" || !mongoose.isValidObjectId(riderUserId) ||
+    typeof cashReceived !== "boolean" || typeof riderEarningsPaid !== "boolean" ||
+    (!cashReceived && !riderEarningsPaid) || typeof reference !== "string" ||
+    reference.trim().length < 4 || reference.trim().length > 100
+  ) {
+    return res.status(400).json({ message: "Choose a COD cash deposit and/or rider earnings payout and enter a reference" });
+  }
+  if (!req.user) return res.status(401).json({ message: "Admin authentication required" });
+  const adminEmail = req.user.email;
+
+  const session = await mongoose.startSession();
+  let result: { cashReceivedAmount: number; riderEarningsPaidAmount: number } | null = null;
+  try {
+    await session.withTransaction(async () => {
+      const rider = await Rider.findOne({ userId: riderUserId }).session(session);
+      if (!rider) throw new Error("Rider profile not found");
+      const cashHeld = roundMoney(rider.cashHeld ?? 0);
+      const codEarningsDue = roundMoney(rider.codEarningsDue ?? 0);
+      const cashReceivedAmount = cashReceived ? cashHeld : 0;
+      const riderEarningsPaidAmount = riderEarningsPaid ? codEarningsDue : 0;
+      if ((cashReceived && cashHeld <= 0) || (riderEarningsPaid && codEarningsDue <= 0)) {
+        throw new Error("The selected rider balance is already clear");
+      }
+      const update: Record<string, unknown> = {};
+      if (cashReceived) {
+        update.cashHeld = 0;
+        update.cashFrozen = false;
+        update.isAvailble = false;
+      }
+      if (riderEarningsPaid) update.codEarningsDue = 0;
+      const updatedRider = await Rider.findOneAndUpdate(
+        { userId: riderUserId, cashHeld, codEarningsDue },
+        { $set: update },
+        { new: true, session },
+      );
+      if (!updatedRider) throw new Error("Rider balance changed; refresh and try again");
+
+      await CodRemittance.create([{
+        riderUserId,
+        cashReceivedAmount,
+        riderEarningsPaidAmount,
+        reference: reference.trim(),
+        recordedBy: adminEmail,
+        recordedAt: new Date(),
+      }], { session });
+      const now = new Date();
+      if (cashReceived) {
+        await Order.updateMany(
+          { riderUserId, paymentMethod: "cod", paymentStatus: "paid", status: "delivered", codCashRemittedAt: null },
+          { $set: { codCashRemittedAt: now, codCashRemittanceReference: reference.trim() } },
+          { session },
+        );
+      }
+      if (riderEarningsPaid) {
+        await Order.updateMany(
+          { riderUserId, paymentMethod: "cod", paymentStatus: "paid", status: "delivered", codRiderEarningPaidAt: null },
+          { $set: { codRiderEarningPaidAt: now } },
+          { session },
+        );
+      }
+      result = { cashReceivedAmount, riderEarningsPaidAmount };
+    });
+  } catch (error: unknown) {
+    if (error instanceof Error && ["Rider profile not found", "The selected rider balance is already clear", "Rider balance changed; refresh and try again"].includes(error.message)) {
+      return res.status(error.message === "Rider profile not found" ? 404 : 409).json({ message: error.message });
+    }
+    if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
+      return res.status(409).json({ message: "This COD remittance reference has already been recorded" });
+    }
+    throw error;
+  } finally {
+    await session.endSession();
+  }
+  return res.json({ message: "COD remittance recorded", remittance: result });
+});
+
 export const recordSettlement = TryCatch(async (req: AdminRequest, res: Response) => {
   const { entityType, entityId, periodStart, reference } = req.body as {
     entityType?: unknown;
@@ -674,6 +782,7 @@ export const recordSettlement = TryCatch(async (req: AdminRequest, res: Response
       {
         $match: {
           riderUserId: entityId,
+          paymentMethod: { $ne: "cod" },
           paymentStatus: "paid",
           status: "delivered",
           deliveredAt: { $gte: start, $lt: end },

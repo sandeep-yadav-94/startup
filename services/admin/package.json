@@ -1,7 +1,7 @@
 {
   "name": "admin",
   "version": "1.0.0",
-  "description": "SanX admin verification service",
+  "description": "ProneX admin verification service",
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",

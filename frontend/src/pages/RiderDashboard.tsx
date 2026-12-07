@@ -51,6 +51,9 @@ export interface IRider {
   isVerified : boolean;
   isAvailble : boolean;
   isBusy?: boolean;
+  cashHeld?: number;
+  codEarningsDue?: number;
+  cashFrozen?: boolean;
   picture : string;
 
 }
@@ -62,6 +65,11 @@ interface RiderEarnings {
     earnings: number;
     settledAmount: number;
     pendingSettlement: number;
+    cashHeld: number;
+    codEarningsDue: number;
+    cashFrozen: boolean;
+    cashWarningLimit: number;
+    cashFreezeLimit: number;
   };
 }
 
@@ -96,6 +104,8 @@ const RiderDashboard = () => {
   const [earnings, setEarnings] = useState<RiderEarnings | null>(null);
   const [earningsError, setEarningsError] = useState("");
   const [updatingOrder, setUpdatingOrder] = useState(false);
+  const [codOtp, setCodOtp] = useState("");
+  const [codActionBusy, setCodActionBusy] = useState(false);
   const incomingOrderIds = useRef(new Set<string>());
 
   const [audioUnlocked, setAudioUnlocked] = useState(false);
@@ -333,6 +343,48 @@ const updateCurrentOrder = async () => {
   }
 };
 
+const requestCodOtp = async () => {
+  if (!currentOrder) return;
+  setCodActionBusy(true);
+  try {
+    const { data } = await axios.post(
+      `${riderService}/api/rider/order/${currentOrder._id}/cod-otp`,
+      {},
+      { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+    );
+    toast.success(data.message || "OTP requested. Ask the customer to open their order screen.");
+    await fetchCurrentOrder();
+  } catch (error: unknown) {
+    const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
+    toast.error(typeof message === "string" ? message : "Could not request the customer OTP");
+  } finally {
+    setCodActionBusy(false);
+  }
+};
+
+const verifyCodOtp = async () => {
+  if (!currentOrder || !/^\d{4}$/.test(codOtp)) {
+    toast.error("Enter the four-digit code shown in the customer’s app");
+    return;
+  }
+  setCodActionBusy(true);
+  try {
+    const { data } = await axios.post(
+      `${riderService}/api/rider/order/${currentOrder._id}/cod-delivered`,
+      { otp: codOtp },
+      { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+    );
+    setCodOtp("");
+    toast.success(data.message || "Cash collection and delivery confirmed");
+    await Promise.all([fetchCurrentOrder(), fetchProfile(false), fetchEarnings()]);
+  } catch (error: unknown) {
+    const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
+    toast.error(typeof message === "string" ? message : "Could not verify the customer OTP");
+  } finally {
+    setCodActionBusy(false);
+  }
+};
+
 const removeIncomingOrder = (orderId: string) => {
   setIncomingOrders((orders) => orders.filter((id) => id !== orderId));
 };
@@ -512,13 +564,13 @@ if (!profile) {
       <div className="mx-auto max-w-6xl">
         <div className="mb-6 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <img src={logo} alt="SanX logo" className="h-11 w-11 object-contain" />
+            <img src={logo} alt="ProneX logo" className="h-11 w-11 object-contain" />
             <div>
               <p
                 className="text-xl font-semibold leading-5 text-[#557A69]"
                 style={{ fontFamily: "'Fraunces', Georgia, serif" }}
               >
-                SanX
+                ProneX
               </p>
               <p className="mt-1 text-[10px] font-semibold tracking-[0.16em] text-[#839087]">
                 RIDER PARTNER
@@ -558,7 +610,7 @@ if (!profile) {
                 Make every delivery count.
               </h1>
               <p className="mt-4 max-w-sm text-sm leading-7 text-white/65">
-                Join the SanX rider network and bring great local experiences closer to everyone.
+                Join the ProneX rider network and bring great local experiences closer to everyone.
               </p>
 
               <div className="mt-9 space-y-4">
@@ -845,9 +897,9 @@ if (!profile) {
       <div className="mx-auto max-w-7xl px-4 sm:px-7">
         <header className="flex items-center justify-between border-b border-[#E6EAE4] py-4">
           <div className="flex items-center gap-3">
-            <img src={logo} alt="SanX logo" className="h-10 w-10 object-contain" />
+            <img src={logo} alt="ProneX logo" className="h-10 w-10 object-contain" />
             <div>
-              <p className="text-lg font-bold leading-5 tracking-tight text-[#3E6A55]" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>SanX</p>
+              <p className="text-lg font-bold leading-5 tracking-tight text-[#3E6A55]" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>ProneX</p>
               <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.18em] text-[#839087]">Rider workspace</p>
             </div>
           </div>
@@ -963,11 +1015,17 @@ if (!profile) {
           </article>
         </section>
 
-        <section className="mt-4 grid gap-3 sm:grid-cols-3">
+        <section className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <RiderSummaryCard icon={<FiActivity />} label="Availability" value={profile.isBusy || currentOrder ? "Busy" : profile.isAvailble ? "Online" : "Offline"} detail={profile.isBusy || currentOrder ? "Not receiving requests during delivery" : profile.isAvailble ? "Receiving nearby requests" : "Not receiving requests"} active={profile.isAvailble} />
           <RiderSummaryCard icon={<FiShield />} label="Partner status" value={profile.isVerified ? "Verified" : "In review"} detail={profile.isVerified ? "Profile is approved" : "Awaiting profile review"} active={profile.isVerified} />
           <RiderSummaryCard icon={<FiPackage />} label="Active delivery" value={currentOrder ? `#${currentOrder._id.slice(-6)}` : "No active order"} detail={currentOrder ? currentOrder.status.replaceAll("_", " ") : "Your next delivery starts here"} active={Boolean(currentOrder)} />
+          <RiderSummaryCard icon={<FiDollarSign />} label="COD cash held" value={formatRiderEarnings(profile.cashHeld ?? 0)} detail={`COD earnings due to you: ${formatRiderEarnings(profile.codEarningsDue ?? 0)}`} active={Boolean(profile.cashHeld)} />
         </section>
+        {profile.cashFrozen ? (
+          <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">Your rider ID is frozen. Deposit the COD cash with the ProneX office; the account will be restored after the office records the deposit.</p>
+        ) : (profile.cashHeld ?? 0) >= 600 ? (
+          <p role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">COD cash held is {formatRiderEarnings(profile.cashHeld ?? 0)}. Please deposit it at the office soon; your ID freezes at ₹1,000.</p>
+        ) : null}
 
         <section className="mt-4 rounded-2xl border border-[#DFE9E1] bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
@@ -1090,15 +1148,29 @@ if (!profile) {
                     <FiPhone />
                     Call customer · {currentOrder.deliveryAddress.mobile}
                   </a>
-                  <button
-                    type="button"
-                    onClick={updateCurrentOrder}
-                    disabled={updatingOrder}
-                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#557A69] px-4 text-sm font-bold text-white shadow-[0_10px_22px_-14px_rgba(63,105,78,0.8)] transition hover:-translate-y-0.5 hover:bg-[#456653] disabled:cursor-wait disabled:opacity-60"
-                  >
-                    {updatingOrder ? "Updating delivery..." : currentOrder.status === "rider_assigned" ? "Reached pickup location" : currentOrder.status === "reached" ? "Mark as picked up" : "Mark as delivered"}
-                    {!updatingOrder && <FiChevronRight />}
-                  </button>
+                  {currentOrder.paymentMethod === "cod" && currentOrder.status === "picked_up" ? (
+                    <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4">
+                      <p className="text-sm font-semibold text-amber-950">Collect {formatRiderEarnings(currentOrder.totalAmount)} cash from the customer. Request their in-app OTP to complete the delivery.</p>
+                      <button type="button" onClick={() => void requestCodOtp()} disabled={codActionBusy} className="min-h-11 w-full rounded-lg bg-[#557A69] px-4 text-sm font-bold text-white disabled:opacity-60">
+                        {codActionBusy ? "Please wait…" : "Request customer OTP"}
+                      </button>
+                      <label className="block text-xs font-semibold text-amber-950" htmlFor="cod-delivery-otp">Customer’s 4-digit OTP</label>
+                      <input id="cod-delivery-otp" inputMode="numeric" autoComplete="one-time-code" maxLength={4} value={codOtp} onChange={(event) => setCodOtp(event.target.value.replace(/\D/g, "").slice(0, 4))} className="min-h-11 w-full rounded-lg border border-amber-300 bg-white px-3 font-mono text-lg tracking-[0.3em]" />
+                      <button type="button" onClick={() => void verifyCodOtp()} disabled={codActionBusy || codOtp.length !== 4} className="min-h-11 w-full rounded-lg bg-amber-700 px-4 text-sm font-bold text-white disabled:opacity-60">
+                        {codActionBusy ? "Verifying…" : "Confirm cash collected & delivered"}
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={updateCurrentOrder}
+                      disabled={updatingOrder}
+                      className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[#557A69] px-4 text-sm font-bold text-white shadow-[0_10px_22px_-14px_rgba(63,105,78,0.8)] transition hover:-translate-y-0.5 hover:bg-[#456653] disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {updatingOrder ? "Updating delivery..." : currentOrder.status === "rider_assigned" ? "Reached pickup location" : currentOrder.status === "reached" ? "Mark as picked up" : "Mark as delivered"}
+                      {!updatingOrder && <FiChevronRight />}
+                    </button>
+                  )}
                 </div>
               </article>
               <RiderOrderMap order={currentOrder} />

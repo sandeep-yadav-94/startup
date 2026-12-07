@@ -166,6 +166,14 @@ const OrderPage = () => {
         </div>
       </header>
 
+      {order.paymentMethod === "cod" && order.deliveryOtp && (
+        <section className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950">
+          <p className="text-sm font-semibold">Your delivery verification code</p>
+          <p className="mt-2 font-mono text-3xl font-bold tracking-[0.35em]">{order.deliveryOtp}</p>
+          <p className="mt-2 text-sm">Share this code with your rider only when your order arrives. The rider needs it to confirm delivery and cash collection.</p>
+        </section>
+      )}
+
       {["rider_assigned", "reached", "picked_up"].includes(order.status) && (
         <div className="mt-5">
           <RiderOrderMap order={order} viewer="customer" />

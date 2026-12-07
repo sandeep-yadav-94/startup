@@ -123,7 +123,7 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
             // console.log("Add business response:\n", JSON.stringify(data, null, 2));
             // console.log("Business ID:", data.business?._id ?? "missing from response");
             setCreatedBusiness(data.business);
-            toast.success("Your business is live on SanX");
+            toast.success("Your business is live on ProneX");
             fetchmyBusiness();
         } catch (error: unknown) {
             const message = axios.isAxiosError<{ message?: string }>(error)
@@ -161,13 +161,13 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
             <div className="mx-auto max-w-7xl">
                 <header className="mb-5 flex items-center justify-between rounded-lg border border-[#e1e5e2] bg-white px-4 py-3 sm:px-5">
                     <div className="flex items-center gap-2.5">
-                        <img src={logo} alt="SanX logo" className="h-10 w-10 shrink-0 object-contain" />
+                        <img src={logo} alt="ProneX logo" className="h-10 w-10 shrink-0 object-contain" />
                         <div>
-                            <span className="block text-xl leading-5 font-semibold text-[#AF6028]" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>SanX</span>
+                            <span className="block text-xl leading-5 font-semibold text-[#AF6028]" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>ProneX</span>
                             <span className="hidden text-[10px] font-medium tracking-[0.12em] text-[#87908b] sm:block">MERCHANT CONSOLE</span>
                         </div>
                     </div>
-                    <span className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[11px] font-semibold tracking-[0.08em] ${createdBusiness ? "border-[#d4e8d8] bg-[#f2f8f3] text-[#36824b]" : "border-[#e2e7e3] bg-[#f8faf8] text-[#68716c]"}`}><span className={`h-1.5 w-1.5 rounded-full ${createdBusiness ? "bg-[#43a663]" : "bg-[#e23744]"}`} />{createdBusiness ? "LIVE ON SANX" : "SETUP IN PROGRESS"}</span>
+                    <span className={`inline-flex items-center gap-2 rounded-md border px-3 py-2 text-[11px] font-semibold tracking-[0.08em] ${createdBusiness ? "border-[#d4e8d8] bg-[#f2f8f3] text-[#36824b]" : "border-[#e2e7e3] bg-[#f8faf8] text-[#68716c]"}`}><span className={`h-1.5 w-1.5 rounded-full ${createdBusiness ? "bg-[#43a663]" : "bg-[#e23744]"}`} />{createdBusiness ? "LIVE ON PRONEX" : "SETUP IN PROGRESS"}</span>
                 </header>
 
                 <div className="grid overflow-hidden rounded-lg border border-[#e0e4e1] bg-white shadow-[0_18px_55px_-40px_rgba(25,35,30,0.32)] lg:min-h-172.5 lg:grid-cols-[300px_minmax(0,1fr)]">
@@ -195,7 +195,7 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                 </div>
                                 <div className="mt-auto border-t border-[#e4e8e4] pt-5">
                                     <p className="text-[10px] font-bold tracking-[0.12em] text-[#87908b]">PUBLISHED TO</p>
-                                    <p className="mt-1 text-sm font-semibold text-[#AF6028]">SanX <span className="font-normal text-[#737d77]">· Local discovery</span></p>
+                                    <p className="mt-1 text-sm font-semibold text-[#AF6028]">ProneX <span className="font-normal text-[#737d77]">· Local discovery</span></p>
                                 </div>
                             </div>
                         ) : (
@@ -278,11 +278,11 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                 >
                                     <div className="flex items-center gap-3">
                                         <span className="flex h-11 w-11 items-center justify-center rounded-full bg-[#eaf5ec] text-[#33834a]"><FiCheck size={21} /></span>
-                                        <span className="inline-flex items-center gap-2 rounded-md border border-[#d4e8d8] bg-[#f5faf5] px-3 py-2 text-[10px] font-bold tracking-[0.1em] text-[#36824b]"><span className="h-1.5 w-1.5 rounded-full bg-[#43a663]" /> LIVE ON SANX</span>
+                                        <span className="inline-flex items-center gap-2 rounded-md border border-[#d4e8d8] bg-[#f5faf5] px-3 py-2 text-[10px] font-bold tracking-[0.1em] text-[#36824b]"><span className="h-1.5 w-1.5 rounded-full bg-[#43a663]" /> LIVE ON PRONEX</span>
                                     </div>
                                     <div className="mt-6">
                                         <p className="text-[10px] font-bold tracking-[0.15em] text-[#AF6028]">PROFILE PUBLISHED</p>
-                                        <h2 className="mt-2 text-3xl leading-tight font-semibold tracking-tight text-[#222926] sm:text-4xl">You're live on <span className="text-[#AF6028]">SanX.</span></h2>
+                                        <h2 className="mt-2 text-3xl leading-tight font-semibold tracking-tight text-[#222926] sm:text-4xl">You're live on <span className="text-[#AF6028]">ProneX.</span></h2>
                                         <p className="mt-3 max-w-lg text-sm leading-6 text-[#707873]">Your business is now on the map. Here's how your listing is ready to appear to customers nearby.</p>
                                     </div>
                                     <div className="mt-7 overflow-hidden rounded-lg border border-[#e1e5e2] bg-white shadow-[0_12px_35px_-28px_rgba(25,35,30,0.5)] sm:flex">
@@ -290,7 +290,7 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                         <div className="flex min-w-0 flex-1 flex-col p-5 sm:p-6">
                                             <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <span className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-[0.1em] text-[#36824b]"><FiCheckCircle size={14} /> PUBLISHED LISTING</span>
-                                                <span className="rounded-md bg-[#f3f5f3] px-2 py-1 font-mono text-[10px] text-[#858e88]">SANX / LOCAL</span>
+                                                <span className="rounded-md bg-[#f3f5f3] px-2 py-1 font-mono text-[10px] text-[#858e88]">PRONEX / LOCAL</span>
                                             </div>
                                             <h3 className="mt-3 truncate text-xl font-semibold tracking-tight text-[#252d28]">{createdBusiness.name}</h3>
                                             {createdBusiness.description && <p className="mt-1 line-clamp-2 text-sm leading-5 text-[#737b76]">{createdBusiness.description}</p>}
@@ -308,7 +308,7 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                         <div>
                                             <p className="text-[10px] font-bold tracking-[0.15em] text-[#e23744]">BUSINESS PROFILE</p>
                                             <h2 className="mt-2 text-[25px] leading-tight font-semibold tracking-tight text-[#222926]">Your business details</h2>
-                                            <p className="mt-2 text-[13px] leading-5 text-[#737b76]">This information appears on your SanX listing.</p>
+                                            <p className="mt-2 text-[13px] leading-5 text-[#737b76]">This information appears on your ProneX listing.</p>
                                         </div>
                                         <span className="hidden shrink-0 rounded-md border border-[#e3e7e3] px-2.5 py-1.5 font-mono text-[10px] font-medium text-[#7e8781] sm:block">01 / 01</span>
                                     </div>

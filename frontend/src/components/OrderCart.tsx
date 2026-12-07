@@ -122,11 +122,11 @@ const OrderCart = ({ order, onStatusUpdate }: props) => {
 
         <div className="flex items-center justify-between text-[11px]">
           <span className="text-[#818a83]">Payment</span>
-          <span className={`font-semibold capitalize ${order.paymentStatus === "paid" ? "text-[#438353]" : "text-[#a4612d]"}`}>{order.paymentStatus}</span>
+          <span className={`font-semibold capitalize ${order.paymentStatus === "paid" ? "text-[#438353]" : "text-[#a4612d]"}`}>{order.paymentMethod === "cod" && order.paymentStatus === "pending" ? "Cash on delivery" : order.paymentStatus}</span>
         </div>
 
       {
-        order.paymentStatus === "paid" && actions.length > 0 && (
+        (order.paymentStatus === "paid" || order.paymentMethod === "cod") && actions.length > 0 && (
           <div className="flex flex-wrap gap-2 pt-1">
             {actions.map((status) => (
               <button
