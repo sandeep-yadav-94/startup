@@ -1,4 +1,4 @@
-import webpush from "web-push";
+import { sendNotification, setVapidDetails } from "web-push";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 import PushSubscription, { type PushRole } from "./models/PushSubscription.js";
@@ -13,7 +13,7 @@ let vapidConfigured = false;
 
 if (vapidPublicKey && vapidPrivateKey && vapidSubject) {
   try {
-    webpush.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+    setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
     vapidConfigured = true;
   } catch (error) {
     console.error("Web Push VAPID configuration is invalid:", error);
@@ -87,7 +87,7 @@ export const sendOrderPushNotification = async (
 
   const results = await Promise.allSettled(
     subscriptions.map((subscription) =>
-      webpush.sendNotification(
+      sendNotification(
         {
           endpoint: subscription.endpoint,
           keys: subscription.keys,
