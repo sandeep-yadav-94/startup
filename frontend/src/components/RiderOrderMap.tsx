@@ -1,7 +1,7 @@
 import type { IOrder } from "../types";
 import { useEffect, useMemo, useState } from "react";
 import { MapContainer, Marker, Popup, TileLayer, useMap } from "react-leaflet";
-import * as L from "leaflet";
+import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import "leaflet-routing-machine";
 import axios from "axios";
@@ -21,7 +21,7 @@ type LeafletRoutingApi = {
   osrmv1: (options: { serviceUrl: string }) => unknown;
 };
 
-const routing = L as typeof L & { Routing: LeafletRoutingApi };
+const routing = L as typeof L & { Routing?: LeafletRoutingApi };
 
 const riderIcon = new L.DivIcon({
   html: '<div style="width:38px;height:38px;display:grid;place-items:center;border:3px solid white;border-radius:50%;background:#557A69;box-shadow:0 4px 14px #26352f55;font-size:19px">🏍️</div>',
@@ -57,6 +57,11 @@ const Routing = ({ waypoints }: { waypoints: [number, number][] }) => {
   );
 
   useEffect(() => {
+    if (!routing.Routing) {
+      console.error("Leaflet Routing Machine is unavailable; showing map without route.");
+      return;
+    }
+
     const control = routing.Routing.control({
       waypoints: routeWaypoints,
       lineOptions: {
