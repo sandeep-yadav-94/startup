@@ -34,6 +34,7 @@ import audio from "../assets/mangaletp-funny-laughing-406018.mp3";
 import logo from "../assets/logo.png";
 import RiderOrderRequest from "../components/RiderOrderRequest";
 import RiderOrderMap from "../components/RiderOrderMap";
+import PushNotificationToggle from "../components/PushNotificationToggle";
 
 export interface IRider {
 
@@ -137,7 +138,8 @@ useEffect(()=>{
     if (incomingOrderIds.current.has(orderId)) return;
     incomingOrderIds.current.add(orderId);
     setIncomingOrders((prev)=>prev.includes(orderId)? prev:[...prev, orderId])
-    if(audioUnlocked && audioRef.current){
+    const pushEnabled = localStorage.getItem("orderPushNotificationsEnabled") === "true";
+    if(audioUnlocked && audioRef.current && (document.visibilityState === "visible" || !pushEnabled)){
       audioRef.current.currentTime = 0;
       audioRef.current.play().catch((error) => {
         console.error("Failed to play incoming order notification:", error);
@@ -1068,6 +1070,14 @@ if (!profile) {
             </button>
           </motion.section>
         )}
+
+        <section className="mt-4 flex flex-col gap-3 rounded-2xl border border-[#DFE9E1] bg-white p-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <div>
+            <p className="font-semibold text-[#365343]">Background delivery alerts</p>
+            <p className="mt-0.5 text-sm text-[#73857A]">Get a notification when a nearby delivery request arrives, even if the app is in the background.</p>
+          </div>
+          <PushNotificationToggle role="rider" />
+        </section>
 
         {profile.isAvailble && !profile.isBusy && !currentOrder && incomingOrders.length > 0 && (
           <section className="mt-7">

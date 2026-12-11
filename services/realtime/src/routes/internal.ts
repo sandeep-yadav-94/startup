@@ -1,5 +1,6 @@
 import express from 'express';
 import {getIO} from '../socket.js';
+import {sendOrderPushNotification} from '../push.js';
 
 const router = express.Router();
 
@@ -17,6 +18,9 @@ router.post('/emit', (req, res) => {
   }
   console.log(`Emitting event ${event} to room ${room}`);
   getIO().to(room).emit(event, payload);
+  void sendOrderPushNotification(event, room, payload).catch((error: unknown) => {
+    console.error(`Failed to send background notification for ${event} to ${room}:`, error);
+  });
   return res.status(200).json({
     message:"Event emitted successfully"
   })

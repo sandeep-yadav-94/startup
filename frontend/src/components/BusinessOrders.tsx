@@ -6,6 +6,7 @@ import { useSocket } from "../context/SocketContext";
 import type { IOrder } from "../types";
 import audio from "../assets/mangaletp-funny-laughing-406018.mp3";
 import OrderCart from "./OrderCart";
+import PushNotificationToggle from "./PushNotificationToggle";
 
 type BookingFilter = "all" | "active" | "completed" | "cancelled";
 
@@ -146,7 +147,8 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
   useEffect(() => {
     if (!socket) return;
     const onNewOrder = () => {
-      if (audioUnlocked && audioRef.current) {
+      const pushEnabled = localStorage.getItem("orderPushNotificationsEnabled") === "true";
+      if (audioUnlocked && audioRef.current && (document.visibilityState === "visible" || !pushEnabled)) {
         audioRef.current.currentTime = 0;
         audioRef.current.play().catch((error) => console.error("Error playing audio:", error));
       }
@@ -229,6 +231,7 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
               Enable order alerts
             </button>
           )}
+          <PushNotificationToggle role="merchant" />
           <button type="button" onClick={refresh} disabled={refreshing} className="inline-flex h-10 items-center gap-2 rounded-md border border-[#e5e9e5] px-3 text-xs font-semibold text-[#566159] transition hover:bg-[#f7f8f6] disabled:opacity-60">
             <FiRefreshCw className={refreshing ? "animate-spin" : ""} size={14} /> Refresh
           </button>
