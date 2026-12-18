@@ -12,6 +12,14 @@ interface CurrentRiderOrder {
   paymentMethod?: "razorpay" | "cod";
 }
 
+interface RiderOrderOffer {
+  orderId: string;
+  businessLocation: {
+    type: "Point";
+    coordinates: [number, number];
+  };
+}
+
 const riderTypes = ["bike", "bicycle", "walking"] as const;
 type RiderType = (typeof riderTypes)[number];
 
@@ -44,6 +52,76 @@ const getCurrentOrderForRider = async (riderId: string) => {
   );
   return data.order ?? null;
 };
+
+export const fetchRiderOrderOffer = TryCatch(async (req: AuthenticatedRequest, res) => {
+  const riderUser = req.user;
+  const { orderId } = req.params;
+  if (!riderUser || riderUser.role !== "rider") {
+    return res.status(403).json({ message: "Only riders can view delivery requests" });
+  }
+  if (typeof orderId !== "string" || !/^[0-9a-fA-F]{24}$/.test(orderId)) {
+    return res.status(400).json({ message: "A valid order ID is required" });
+  }
+
+  const rider = await Rider.findOne({ userId: riderUser._id });
+  if (!rider) {
+    return res.status(404).json({ message: "Rider profile not found" });
+  }
+  if (!rider.isAvailble || !rider.isVerified || rider.isBusy || rider.cashFrozen) {
+    return res.status(409).json({ message: "Rider is not currently eligible for delivery requests" });
+  }
+
+  try {
+    if (await getCurrentOrderForRider(rider._id.toString())) {
+      return res.status(409).json({ message: "Rider already has an active order" });
+    }
+
+    const { data: offer } = await axios.get<RiderOrderOffer>(
+      `${process.env.BUSINESS_SERVICE}/api/order/internal/rider-offer/${orderId}`,
+      { headers: { "x-internal-key": process.env.INTERNAL_SERVICE_KEY } },
+    );
+    if (
+      offer.orderId !== orderId ||
+      offer.businessLocation?.type !== "Point" ||
+      offer.businessLocation.coordinates.length !== 2 ||
+      !offer.businessLocation.coordinates.every(Number.isFinite)
+    ) {
+      return res.status(502).json({ message: "Could not validate this delivery request" });
+    }
+
+    const eligibleRider = await Rider.findOne({
+      _id: rider._id,
+      userId: riderUser._id,
+      isAvailble: true,
+      isVerified: true,
+      isBusy: { $ne: true },
+      cashFrozen: { $ne: true },
+      location: {
+        $near: {
+          $geometry: offer.businessLocation,
+          $maxDistance: 500,
+        },
+      },
+    }).select("_id");
+    if (!eligibleRider) {
+      return res.status(409).json({ message: "This delivery request is no longer available to you" });
+    }
+
+    return res.json({ orderId, available: true });
+  } catch (error) {
+    if (axios.isAxiosError(error)) {
+      const status = error.response?.status;
+      if (status === 404 || status === 409) {
+        return res.status(409).json({
+          message: error.response?.data?.message || "This delivery request is no longer available",
+        });
+      }
+      console.error("Could not validate rider delivery offer:", error);
+      return res.status(502).json({ message: "Could not validate this delivery request right now" });
+    }
+    throw error;
+  }
+});
 
 export const publishRiderLocation = TryCatch(async (req: AuthenticatedRequest, res) => {
   const riderUser = req.user;

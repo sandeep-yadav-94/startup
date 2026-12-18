@@ -14,6 +14,8 @@ export interface Location {
 
 export interface AppContextType {
   user: User | null;
+  pendingRiderOrderId: string | null;
+  clearPendingRiderOrder: () => void;
   isAuth: boolean;
   loading: boolean;
   location: Location | null;

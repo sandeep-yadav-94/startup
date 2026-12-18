@@ -92,7 +92,7 @@ const formatRiderEarnings = (amount: number) => new Intl.NumberFormat("en-IN", {
 
 const RiderDashboard = () => {
 
-  const {user} = useAppData();
+  const {user, pendingRiderOrderId, clearPendingRiderOrder} = useAppData();
   const {socket} = useSocket();
   const shouldReduceMotion = useReducedMotion();
 
@@ -109,9 +109,22 @@ const RiderDashboard = () => {
   const [codOtp, setCodOtp] = useState("");
   const [codActionBusy, setCodActionBusy] = useState(false);
   const incomingOrderIds = useRef(new Set<string>());
+  const pendingOfferRetries = useRef({ orderId: "", count: 0 });
+  const [pendingOfferRetry, setPendingOfferRetry] = useState(0);
 
   const [audioUnlocked, setAudioUnlocked] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const addIncomingOrder = useCallback((orderId: string) => {
+    if (incomingOrderIds.current.has(orderId)) return;
+    incomingOrderIds.current.add(orderId);
+    setIncomingOrders((orders) => orders.includes(orderId) ? orders : [...orders, orderId]);
+  }, []);
+
+  const removeIncomingOrder = useCallback((orderId: string) => {
+    incomingOrderIds.current.delete(orderId);
+    setIncomingOrders((orders) => orders.filter((id) => id !== orderId));
+  }, []);
 
   useEffect(()=>{
     audioRef.current = new Audio(audio);
@@ -136,9 +149,7 @@ const RiderDashboard = () => {
 useEffect(()=>{
   if(!socket) return;
   const onOrderAvailable = ({orderId}:{orderId:string}) => {
-    if (incomingOrderIds.current.has(orderId)) return;
-    incomingOrderIds.current.add(orderId);
-    setIncomingOrders((prev)=>prev.includes(orderId)? prev:[...prev, orderId])
+   addIncomingOrder(orderId);
     const pushEnabled = localStorage.getItem("orderPushNotificationsEnabled") === "true";
     if(audioUnlocked && audioRef.current && (document.visibilityState === "visible" || !pushEnabled)){
       audioRef.current.currentTime = 0;
@@ -146,14 +157,9 @@ useEffect(()=>{
         console.error("Failed to play incoming order notification:", error);
       });
     }
-    setTimeout(() => {
-      incomingOrderIds.current.delete(orderId);
-      setIncomingOrders((prev)=>prev.filter((id) => id!==orderId));
-    }, 10000);
   }
   const onOrderClaimed = ({orderId}: {orderId: string}) => {
-    incomingOrderIds.current.delete(orderId);
-    setIncomingOrders((orders) => orders.filter((id) => id !== orderId));
+   removeIncomingOrder(orderId);
   };
   socket.on("order:available", onOrderAvailable);
   socket.on("order:claimed", onOrderClaimed);
@@ -161,7 +167,7 @@ useEffect(()=>{
     socket.off("order:available", onOrderAvailable);
     socket.off("order:claimed", onOrderClaimed);
   }
-}, [socket, audioUnlocked])
+}, [socket, audioUnlocked, addIncomingOrder, removeIncomingOrder])
 
   const fetchProfile = useCallback(async (showLoading = true) => {
   try {
@@ -209,6 +215,67 @@ const fetchCurrentOrder = useCallback(async() => {
 useEffect(()=>{
   if (user?.role === "rider") void Promise.resolve().then(fetchCurrentOrder);
 }, [user?.role, fetchCurrentOrder]);
+
+const resolveIncomingOrder = useCallback((orderId: string) => {
+  removeIncomingOrder(orderId);
+  void fetchProfile(false);
+  void fetchCurrentOrder();
+}, [fetchCurrentOrder, fetchProfile, removeIncomingOrder]);
+
+useEffect(() => {
+  if (user?.role !== "rider" || !pendingRiderOrderId) return;
+  if (pendingOfferRetries.current.orderId !== pendingRiderOrderId) {
+    pendingOfferRetries.current = { orderId: pendingRiderOrderId, count: 0 };
+  }
+
+  let active = true;
+  let retryTimer: number | undefined;
+  const checkOffer = async () => {
+    try {
+      const { data } = await axios.get<{ orderId: string; available: boolean }>(
+        `${riderService}/api/rider/order/${pendingRiderOrderId}/offer`,
+        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+      );
+      if (!active) return;
+      if (data.available && data.orderId === pendingRiderOrderId) {
+        addIncomingOrder(pendingRiderOrderId);
+        toast.success("Delivery request is ready to accept");
+      } else {
+        toast("This delivery request is no longer available");
+      }
+      clearPendingRiderOrder();
+    } catch (error: unknown) {
+      if (!active) return;
+      const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+      const message = axios.isAxiosError(error) ? error.response?.data?.message : undefined;
+      if (status === 400 || status === 404 || status === 409) {
+        toast(typeof message === "string" ? message : "This delivery request is no longer available");
+        clearPendingRiderOrder();
+        return;
+      }
+
+      console.error("Could not restore the tapped rider delivery request:", error);
+      if (pendingOfferRetries.current.count < 3) {
+        pendingOfferRetries.current.count += 1;
+        retryTimer = window.setTimeout(() => setPendingOfferRetry((attempt) => attempt + 1), 3000);
+      } else {
+        toast.error("Could not verify this delivery request. Please check your connection and tap the notification again.");
+      }
+    }
+  };
+
+  void checkOffer();
+  return () => {
+    active = false;
+    if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+  };
+}, [
+  user?.role,
+  pendingRiderOrderId,
+  pendingOfferRetry,
+  addIncomingOrder,
+  clearPendingRiderOrder,
+]);
 
 const fetchEarnings = useCallback(async () => {
   const token = localStorage.getItem("token");
@@ -388,17 +455,6 @@ const verifyCodOtp = async () => {
     setCodActionBusy(false);
   }
 };
-
-const removeIncomingOrder = (orderId: string) => {
-  setIncomingOrders((orders) => orders.filter((id) => id !== orderId));
-};
-
-const resolveIncomingOrder = (orderId: string) => {
-  removeIncomingOrder(orderId);
-  void fetchProfile(false);
-  void fetchCurrentOrder();
-};
-
 
 const toggleAvailibility = async() => {
   setToggling(true);
@@ -1084,7 +1140,6 @@ if (!profile) {
                   key={id}
                   orderId={id}
                   onResolved={() => resolveIncomingOrder(id)}
-                  onExpired={() => removeIncomingOrder(id)}
                 />
               ))}
             </div>

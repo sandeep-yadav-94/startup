@@ -810,6 +810,48 @@ export const assignRiderToOrder = TryCatch(async(req, res) => {
 
 })
 
+export const getRiderOrderOfferInternal = TryCatch(async (req, res) => {
+    const internalServiceKey = process.env.INTERNAL_SERVICE_KEY;
+    if (!internalServiceKey || req.headers["x-internal-key"] !== internalServiceKey) {
+        return res.status(403).json({ message: "Unauthorized" });
+    }
+
+    const { orderId } = req.params;
+    if (typeof orderId !== "string" || !mongoose.isValidObjectId(orderId)) {
+        return res.status(400).json({ message: "A valid order ID is required" });
+    }
+
+    const order = await Order.findOne({
+        _id: orderId,
+        status: "ready_for_rider",
+        riderId: null,
+        $or: [
+            { paymentStatus: "paid" },
+            { paymentMethod: "cod", paymentStatus: "pending" },
+        ],
+    }).select("_id businessId");
+    if (!order) {
+        return res.status(409).json({ message: "This delivery request is no longer available" });
+    }
+
+    const orderBusiness = await business.findById(order.businessId).select("autoLocation");
+    const location = orderBusiness?.autoLocation;
+    if (
+        !location ||
+        location.type !== "Point" ||
+        location.coordinates.length !== 2 ||
+        !location.coordinates.every(Number.isFinite)
+    ) {
+        return res.status(409).json({ message: "The delivery location is unavailable" });
+    }
+
+    return res.json({
+        orderId: order._id.toString(),
+        businessLocation: location,
+    });
+});
+
+
 
 
 

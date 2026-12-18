@@ -10,6 +10,7 @@ import { getCurrentLocation, LocationPermissionError } from "../utils/geolocatio
 const AppContext = createContext<AppContextType | undefined>(undefined);
 const FCM_TOKEN_KEY = "pronexFcmToken";
 const ORDER_CHANNEL_ID = "pronex_orders_channel";
+const PENDING_RIDER_ORDER_KEY = "pronexPendingRiderOrderId";
 let pendingFcmTokenRegistration: Promise<void> | null = null;
 
 interface AppProviderProps {
@@ -80,6 +81,9 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   const [user, setUser] = useState<User | null>(null);
   const [isAuth, setIsAuth] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [pendingRiderOrderId, setPendingRiderOrderId] = useState<string | null>(() =>
+    localStorage.getItem(PENDING_RIDER_ORDER_KEY),
+  );
 
   const [location, setLocation] = useState<Location | null>(null);
   const [loadingLocation, setLoadingLocation] = useState(false);
@@ -91,12 +95,57 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   const userId = user?._id;
   const userRole = user?.role;
 
+  const clearPendingRiderOrder = useCallback(() => {
+    localStorage.removeItem(PENDING_RIDER_ORDER_KEY);
+    setPendingRiderOrderId(null);
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    let active = true;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    void PushNotifications.addListener("pushNotificationActionPerformed", ({ notification }) => {
+      const data: unknown = notification.data;
+      if (
+        typeof data !== "object" ||
+        data === null ||
+        !("event" in data) ||
+        data.event !== "order:available" ||
+        !("orderId" in data) ||
+        typeof data.orderId !== "string" ||
+        !/^[0-9a-fA-F]{24}$/.test(data.orderId)
+      ) {
+        return;
+      }
+
+      localStorage.setItem(PENDING_RIDER_ORDER_KEY, data.orderId);
+      setPendingRiderOrderId(data.orderId);
+    }).then((handle) => {
+      if (!active) {
+        void handle.remove();
+        return;
+      }
+      listenerHandle = handle;
+    }).catch((error: unknown) => {
+      console.error("Could not listen for native notification taps:", error);
+    });
+
+    return () => {
+      active = false;
+      if (listenerHandle) {
+        void listenerHandle.remove().catch((error: unknown) => {
+          console.error("Could not remove the native notification tap listener:", error);
+        });
+      }
+    };
+  }, []);
+
   const logout = useCallback(async () => {
     let pushCleanupError: unknown;
 
     if (Capacitor.isNativePlatform()) {
       try {
-        await PushNotifications.removeAllListeners();
         await pendingFcmTokenRegistration;
         const fcmToken = localStorage.getItem(FCM_TOKEN_KEY);
         const authToken = localStorage.getItem("token");
@@ -122,6 +171,8 @@ export const AppProvider = ({ children }: AppProviderProps) => {
     }
 
     localStorage.removeItem("token");
+    localStorage.removeItem(PENDING_RIDER_ORDER_KEY);
+    setPendingRiderOrderId(null);
     setUser(null);
     setIsAuth(false);
 
@@ -194,16 +245,6 @@ export const AppProvider = ({ children }: AppProviderProps) => {
         return;
       }
       listenerHandles.push(registrationErrorListener);
-
-      const notificationActionListener = await PushNotifications.addListener(
-        "pushNotificationActionPerformed",
-        () => window.location.assign("/"),
-      );
-      if (!active) {
-        await notificationActionListener.remove();
-        return;
-      }
-      listenerHandles.push(notificationActionListener);
 
       if (active) await PushNotifications.register();
     };
@@ -309,6 +350,8 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   return (
     <AppContext.Provider value={{
       user,
+      pendingRiderOrderId,
+      clearPendingRiderOrder,
       isAuth,
       loading,
       setUser,
