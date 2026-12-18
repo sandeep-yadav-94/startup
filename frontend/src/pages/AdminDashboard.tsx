@@ -288,7 +288,7 @@ const maskNumber = (value: string | null | undefined) =>
     : `${"•".repeat(Math.max(0, value.length - 4))}${value.slice(-4)}`;
 
 const AdminDashboard = () => {
-  const { setIsAuth, setUser } = useAppData();
+  const { logout } = useAppData();
   const navigate = useNavigate();
   const [tab, setTab] = useState<ReviewTab>("pending");
   const [data, setData] = useState<VerificationResponse>({
@@ -520,10 +520,13 @@ const AdminDashboard = () => {
           </div>
           <button
             type="button"
-            onClick={() => {
-              localStorage.removeItem("token");
-              setUser(null);
-              setIsAuth(false);
+            onClick={async () => {
+              try {
+                await logout();
+                toast.success("Logout successfully");
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Logged out, but push cleanup failed.");
+              }
               navigate("/login", { replace: true });
             }}
             className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-white/15 px-3 text-sm font-medium text-white/80 transition hover:bg-white/10 hover:text-white"

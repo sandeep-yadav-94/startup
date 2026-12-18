@@ -7,6 +7,7 @@ import "leaflet-routing-machine";
 import axios from "axios";
 import { riderService } from "../main";
 import { useSocket } from "../context/SocketContext";
+import { getCurrentLocation } from "../utils/geolocation";
 
 type LeafletRoutingApi = {
   control: (options: {
@@ -147,31 +148,27 @@ const RiderOrderMap = ({ order, viewer = "rider" }: Props) => {
       });
     };
 
-    const requestLocation = () => {
-      if (!navigator.geolocation) {
-        setLocationError("Location access is not supported by this browser.");
-        return;
+    const requestLocation = async () => {
+      try {
+        const { coords } = await getCurrentLocation({
+          enableHighAccuracy: true,
+          maximumAge: 5000,
+          timeout: 10000,
+        });
+        if (!isValidCoordinate(coords.latitude, coords.longitude)) {
+          setLocationError("Your device returned an invalid location.");
+          return;
+        }
+        setLocationError(null);
+        publishLocation(coords.latitude, coords.longitude);
+      } catch (error) {
+        console.error("Could not get rider location:", error);
+        setLocationError("Allow location access to share your live location.");
       }
-
-      navigator.geolocation.getCurrentPosition(
-        ({ coords }) => {
-          if (!isValidCoordinate(coords.latitude, coords.longitude)) {
-            setLocationError("Your browser returned an invalid location.");
-            return;
-          }
-          setLocationError(null);
-          publishLocation(coords.latitude, coords.longitude);
-        },
-        (error) => {
-          console.error("Could not get rider location:", error);
-          setLocationError("Allow location access to share your live location.");
-        },
-        { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
-      );
     };
 
-    requestLocation();
-    const interval = setInterval(requestLocation, 10000);
+    void requestLocation();
+    const interval = setInterval(() => void requestLocation(), 10000);
     return () => clearInterval(interval);
   }, [order._id, order.userId, viewer]);
 

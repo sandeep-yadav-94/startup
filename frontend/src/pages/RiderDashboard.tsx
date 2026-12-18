@@ -35,6 +35,7 @@ import logo from "../assets/logo.png";
 import RiderOrderRequest from "../components/RiderOrderRequest";
 import RiderOrderMap from "../components/RiderOrderMap";
 import PushNotificationToggle from "../components/PushNotificationToggle";
+import { getCurrentLocation, watchCurrentLocation } from "../utils/geolocation";
 
 export interface IRider {
 
@@ -237,18 +238,12 @@ useEffect(() => {
 
 useEffect(() => {
   if (!profile?.isAvailble || profile.isBusy || currentOrder) {
-    setLocationTrackingError(null);
+    queueMicrotask(() => setLocationTrackingError(null));
     return;
   }
-  if (!navigator.geolocation) {
-    queueMicrotask(() => {
-      setLocationTrackingError("Location access is not supported by this browser.");
-    });
-    return;
-  }
-
   let isTracking = true;
-  const watchId = navigator.geolocation.watchPosition(
+  let stopWatching: (() => void) | null = null;
+  void watchCurrentLocation(
     ({ coords }) => {
       if (!isTracking) return;
       if (
@@ -282,10 +277,17 @@ useEffect(() => {
       setLocationTrackingError("Location access is required to receive nearby delivery requests.");
     },
     { enableHighAccuracy: true, maximumAge: 5000, timeout: 10000 },
-  );
+  ).then((stop) => {
+    if (isTracking) stopWatching = stop;
+    else stop();
+  }).catch((error: unknown) => {
+    if (!isTracking) return;
+    console.error("Could not start online rider location tracking:", error);
+    setLocationTrackingError("Location access is required to receive nearby delivery requests.");
+  });
   return () => {
     isTracking = false;
-    navigator.geolocation.clearWatch(watchId);
+    stopWatching?.();
   };
 }, [currentOrder, profile?.isAvailble, profile?.isBusy]);
 
@@ -399,37 +401,32 @@ const resolveIncomingOrder = (orderId: string) => {
 
 
 const toggleAvailibility = async() => {
-
-  if(!navigator.geolocation){
-    toast.error("Location access required");
-    return;
-  }
-
   setToggling(true);
-
-  navigator.geolocation.getCurrentPosition(async(pos) =>{
-    try {
-      await axios.patch(`${riderService}/api/rider/toggle`, {isAvailble : !profile?.isAvailble, latitude : pos.coords.latitude, longitude : pos.coords.longitude}, {
-        headers : {
-          Authorization :  `Bearer ${localStorage.getItem("token")}`,
-        }
-      })
-      setLocationTrackingError(null);
-      toast.success(profile?.isAvailble ? "You are offline now" : "You are Online now");
-      fetchProfile();
-    } catch (error: unknown) {
-      const message = axios.isAxiosError(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(typeof message === "string" ? message : "Could not update availability");
-    }finally{
-      setToggling(false);
-    }
-  }, () => {
-    toast.error("Location access is required to update availability");
+  try {
+    const position = await getCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 15000,
+      maximumAge: 0,
+    });
+    await axios.patch(`${riderService}/api/rider/toggle`, {
+      isAvailble: !profile?.isAvailble,
+      latitude: position.coords.latitude,
+      longitude: position.coords.longitude,
+    }, {
+      headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+    });
+    setLocationTrackingError(null);
+    toast.success(profile?.isAvailble ? "You are offline now" : "You are Online now");
+    await fetchProfile();
+  } catch (error: unknown) {
+    console.error("Could not update rider availability:", error);
+    const message = axios.isAxiosError<{ message?: string }>(error)
+      ? error.response?.data?.message
+      : undefined;
+    toast.error(typeof message === "string" ? message : "Location access is required to update availability.");
+  } finally {
     setToggling(false);
-  });
-
+  }
 }
 
 
@@ -448,12 +445,6 @@ const [submitting, setSubmitting] = useState(false);
 
 
 const handleSubmit = async() => {
-
-  if(!navigator.geolocation){
-    toast.error("Location access required");
-    return;
-  }
-
   if (!image) {
     toast.error("Please select a rider photo");
     return;
@@ -482,14 +473,18 @@ const handleSubmit = async() => {
   const registrationImages = [image, idProofFront, idProofBack, upiQrCode].filter(
     (file): file is File => file !== null,
   );
-  if (registrationImages.some((file) => file.size > 5 * 1024 * 1024)) {
-    toast.error("Each uploaded image must be 5 MB or smaller");
+  if (registrationImages.some((file) => file.size > 10 * 1024 * 1024)) {
+    toast.error("Each uploaded image must be 10 MB or smaller");
     return;
   }
 
-  setSubmitting(true)
-  navigator.geolocation.getCurrentPosition(async(pos) =>{
-
+  setSubmitting(true);
+  try {
+    const position = await getCurrentLocation({
+      enableHighAccuracy: true,
+      timeout: 15000,
+      maximumAge: 0,
+    });
     const formData = new FormData();
 
     formData.append("phoneNumber", phoneNumber);
@@ -499,34 +494,29 @@ const handleSubmit = async() => {
     formData.append("accountNumber", accountNumber.trim());
     formData.append("ifscCode", ifscCode.trim().toUpperCase());
     if (upiId.trim()) formData.append("upiId", upiId.trim());
-    formData.append("latitude", pos.coords.latitude.toString());
-    formData.append("longitude", pos.coords.longitude.toString());
+    formData.append("latitude", position.coords.latitude.toString());
+    formData.append("longitude", position.coords.longitude.toString());
     formData.append("file", image);
     formData.append("idProofFront", idProofFront);
     formData.append("idProofBack", idProofBack);
     if (upiQrCode) formData.append("upiQrCode", upiQrCode);
 
-    try {
-      const {data} = await axios.post(`${riderService}/api/rider/new`, formData, {
-        headers : {
-          Authorization :  `Bearer ${localStorage.getItem("token")}`,
-        }
-      });
-      toast.success(data.message);
-      fetchProfile();
-    } catch (error : unknown) {
-      const message = axios.isAxiosError(error)
-        ? error.response?.data?.message
-        : undefined;
-      toast.error(typeof message === "string" ? message : "Could not create rider profile");
-    }finally{
-      setSubmitting(false);
-    }
-  }, () => {
-    toast.error("Location access is required to register as a rider");
+    const { data } = await axios.post(`${riderService}/api/rider/new`, formData, {
+      headers: {
+        Authorization: `Bearer ${localStorage.getItem("token")}`,
+      },
+    });
+    toast.success(data.message);
+    await fetchProfile();
+  } catch (error: unknown) {
+    console.error("Could not register rider profile:", error);
+    const message = axios.isAxiosError<{ message?: string }>(error)
+      ? error.response?.data?.message
+      : undefined;
+    toast.error(typeof message === "string" ? message : "Location access is required to register as a rider.");
+  } finally {
     setSubmitting(false);
-  });
-
+  }
 };
 
 
@@ -744,7 +734,7 @@ if (!profile) {
                   <div>
                     <label htmlFor="idProofFront" className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#35443B]">
                       <FiFileText className="text-[#557A69]" />
-                      ID proof · front photo
+                      ID proof · front photo <span className="font-normal text-[#9A9188]">(max 10 MB)</span>
                     </label>
                     <input
                       id="idProofFront"
@@ -758,7 +748,7 @@ if (!profile) {
                   <div>
                     <label htmlFor="idProofBack" className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#35443B]">
                       <FiFileText className="text-[#557A69]" />
-                      ID proof · back photo
+                      ID proof · back photo <span className="font-normal text-[#9A9188]">(max 10 MB)</span>
                     </label>
                     <input
                       id="idProofBack"
@@ -844,7 +834,7 @@ if (!profile) {
                 <div>
                   <label htmlFor="riderPicture" className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#35443B]">
                     <FiUser className="text-[#557A69]" />
-                    Profile photo <span className="font-normal text-[#9A9188]">(required, max 5 MB)</span>
+                    Profile photo <span className="font-normal text-[#9A9188]">(required, max 10 MB)</span>
                   </label>
                   <label
                     htmlFor="riderPicture"

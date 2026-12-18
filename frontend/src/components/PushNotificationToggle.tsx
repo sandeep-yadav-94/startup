@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import axios from "axios";
+import { Capacitor } from "@capacitor/core";
 import { realtimeService } from "../main";
 
 type PushRole = "merchant" | "rider";
@@ -23,7 +24,8 @@ const getAuthHeaders = () => {
 };
 
 const PushNotificationToggle = ({ role }: { role: PushRole }) => {
-  const supported = typeof window !== "undefined"
+  const isNative = Capacitor.isNativePlatform();
+  const supported = !isNative && typeof window !== "undefined"
     && "serviceWorker" in navigator
     && "PushManager" in window
     && "Notification" in window;
@@ -133,7 +135,13 @@ const PushNotificationToggle = ({ role }: { role: PushRole }) => {
   };
 
   if (!supported) {
-    return <p className="text-xs text-[#818a83]">Background notifications are not supported in this browser.</p>;
+    return (
+      <p className="text-xs text-[#818a83]">
+        {isNative
+          ? "Native order alerts are managed in Android notification settings."
+          : "Background notifications are not supported in this browser."}
+      </p>
+    );
   }
 
   return (

@@ -14,6 +14,8 @@ credentials*.json
 !credentials*.example.json
 service-account*.json
 !service-account*.example.json
+firebase-service-account*.json
+*-firebase-adminsdk-*.json
 secrets*.json
 !secrets*.example.json
 .npmrc

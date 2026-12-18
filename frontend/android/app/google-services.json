@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "767563980511",
+    "project_id": "pronex-a989c",
+    "storage_bucket": "pronex-a989c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:767563980511:android:7c1b6b248fc529c962536a",
+        "android_client_info": {
+          "package_name": "com.pronex.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD6_RMe2XBjybtQ3_bkGoqBp7N-2fyt6KY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

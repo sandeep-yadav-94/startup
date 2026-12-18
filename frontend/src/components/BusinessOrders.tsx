@@ -172,6 +172,20 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
   });
   const activeOrders = orders.filter((order) => ACTIVE_STATUSES.includes(order.status));
   const completedOrders = orders.filter((order) => order.status === "delivered");
+  const recentCompletedOrders = useMemo(
+    () => orders.filter((order) => order.status === "delivered")
+      .sort((left, right) => {
+        const leftDate = new Date(left.deliveredAt || left.updatedAt || left.createdAt).getTime();
+        const rightDate = new Date(right.deliveredAt || right.updatedAt || right.createdAt).getTime();
+        return rightDate - leftDate;
+      })
+      .slice(0, 5),
+    [orders],
+  );
+  const recentCompletedOrderIds = useMemo(
+    () => new Set(recentCompletedOrders.map((order) => order._id)),
+    [recentCompletedOrders],
+  );
   const cancelledOrders = orders.filter((order) => order.status === "canceled");
   const grossSales = orders.reduce((total, order) => total + Number(order.subtotal || 0), 0);
   const todaysSales = todaysOrders.reduce((total, order) => total + Number(order.subtotal || 0), 0);
@@ -179,18 +193,21 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
 
   const visibleOrders = useMemo(() => {
     const query = search.trim().toLowerCase();
-    return orders.filter((order) => {
+    const ordersToShow = filter === "completed" ? recentCompletedOrders : orders;
+    return ordersToShow.filter((order) => {
+      const isRecentCompleted = order.status !== "delivered" || recentCompletedOrderIds.has(order._id);
       const matchesFilter = filter === "all"
-        || (filter === "active" && ACTIVE_STATUSES.includes(order.status))
-        || (filter === "completed" && order.status === "delivered")
-        || (filter === "cancelled" && order.status === "canceled");
+        ? isRecentCompleted
+        : (filter === "active" && ACTIVE_STATUSES.includes(order.status))
+          || (filter === "completed" && order.status === "delivered")
+          || (filter === "cancelled" && order.status === "canceled");
       const matchesSearch = !query
         || order._id.toLowerCase().includes(query)
         || (order.customerName || "").toLowerCase().includes(query)
         || order.services.some((service) => service.name.toLowerCase().includes(query));
       return matchesFilter && matchesSearch;
     });
-  }, [orders, filter, search]);
+  }, [orders, filter, search, recentCompletedOrders, recentCompletedOrderIds]);
 
   const unlockAudio = () => {
     if (!audioRef.current) return;
@@ -305,6 +322,7 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
             <div>
               <p className="text-[10px] font-bold tracking-[0.14em] text-[#AF6028]">BOOKING ACTIVITY</p>
               <h3 className="mt-1 text-lg font-semibold text-[#26312a]">Recent bookings</h3>
+              <p className="mt-1 text-xs text-[#818a83]">Showing the 5 most recently completed bookings.</p>
             </div>
             <span className="inline-flex items-center gap-1.5 text-xs text-[#737d76]"><FiShoppingBag size={14} />{orders.length} total</span>
           </div>

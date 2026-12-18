@@ -16,18 +16,20 @@ const itemVariants: Variants = {
 
 const Account = () => {
   const navigate = useNavigate();
-  const { user, setUser, setIsAuth } = useAppData();
+  const { user, logout } = useAppData();
   const shouldReduceMotion = useReducedMotion();
   const userName = user?.name?.trim() || "Your account";
   const firstLetter = userName.charAt(0).toUpperCase();
   const userEmail = user?.email || "No email available";
 
-  const logoutHandler = () => {
-    localStorage.setItem("token", "");
-    setUser(null);
-    setIsAuth(false);
+  const logoutHandler = async () => {
+    try {
+      await logout();
+      toast.success("Logout successfully");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Logged out, but push cleanup failed.");
+    }
     navigate("/login");
-    toast.success("Logout successfully");
   };
 
   return (

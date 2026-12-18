@@ -2,8 +2,12 @@ import express, { type Request, type Response } from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
 import {
   getPushPublicKey,
+  isFcmAvailable,
   isPushAvailable,
+  isPushStoreAvailable,
+  removeFcmToken,
   removePushSubscription,
+  storeFcmToken,
   storePushSubscription,
 } from "../push.js";
 import type { PushRole } from "../models/PushSubscription.js";
@@ -12,6 +16,14 @@ interface PushUser {
   id: string;
   role: PushRole;
 }
+
+const getFcmToken = (body: unknown): string | undefined => {
+  if (typeof body !== "object" || body === null || !("fcmToken" in body)) {
+    return undefined;
+  }
+  const fcmToken = body.fcmToken;
+  return typeof fcmToken === "string" ? fcmToken : undefined;
+};
 
 const router = express.Router();
 
@@ -121,6 +133,63 @@ router.delete("/subscriptions", async (req, res) => {
   } catch (error) {
     console.error("Failed to remove push subscription:", error);
     return res.status(500).json({ message: "Could not update background alert settings" });
+  }
+});
+
+router.post("/fcm-tokens", async (req, res) => {
+  if (!isPushStoreAvailable()) {
+    return res.status(503).json({ message: "Push notification storage is not available right now" });
+  }
+  if (!isFcmAvailable()) {
+    return res.status(503).json({ message: "Native push notifications are not configured on the server" });
+  }
+
+  const user = getPushUser(req, res);
+  if (!user) return;
+
+  const fcmToken = getFcmToken(req.body);
+  if (
+    typeof fcmToken !== "string" ||
+    fcmToken.trim() !== fcmToken ||
+    fcmToken.trim().length < 20 ||
+    fcmToken.length > 4096
+  ) {
+    return res.status(400).json({ message: "A valid FCM registration token is required" });
+  }
+
+  try {
+    await storeFcmToken(fcmToken, user.id, user.role);
+    return res.status(204).end();
+  } catch (error) {
+    console.error("Failed to save FCM registration token:", error);
+    return res.status(500).json({ message: "Could not register native push notifications" });
+  }
+});
+
+router.delete("/fcm-tokens", async (req, res) => {
+  if (!isPushStoreAvailable()) {
+    return res.status(503).json({ message: "Push notification storage is not available right now" });
+  }
+
+  const user = getPushUser(req, res);
+  if (!user) return;
+
+  const fcmToken = getFcmToken(req.body);
+  if (
+    typeof fcmToken !== "string" ||
+    fcmToken.trim() !== fcmToken ||
+    fcmToken.trim().length < 20 ||
+    fcmToken.length > 4096
+  ) {
+    return res.status(400).json({ message: "A valid FCM registration token is required" });
+  }
+
+  try {
+    await removeFcmToken(fcmToken, user.id);
+    return res.status(204).end();
+  } catch (error) {
+    console.error("Failed to remove FCM registration token:", error);
+    return res.status(500).json({ message: "Could not unregister native push notifications" });
   }
 });
 

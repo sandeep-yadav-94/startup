@@ -1,9 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
-import { authService, businessService } from "../config";
+import { Capacitor } from "@capacitor/core";
+import { PushNotifications } from "@capacitor/push-notifications";
+import toast from "react-hot-toast";
+import { authService, businessService, realtimeService } from "../config";
 import axios from "axios";
 import type { AppContextType, ICart, Location, User } from "../types";
+import { getCurrentLocation, LocationPermissionError } from "../utils/geolocation";
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
+const FCM_TOKEN_KEY = "pronexFcmToken";
+const ORDER_CHANNEL_ID = "pronex_orders_channel";
+let pendingFcmTokenRegistration: Promise<void> | null = null;
 
 interface AppProviderProps {
   children: ReactNode;
@@ -14,15 +21,13 @@ const requestLocation = (
   setCity: AppContextType["setCity"],
   setLoadingLocation: AppContextType["setLoadingLocation"],
 ): Promise<Location | null> => {
-  if (!navigator.geolocation) {
-    setCity("Location unavailable");
-    return Promise.resolve(null);
-  }
-
   setLoadingLocation(true);
-  return new Promise((resolve) => navigator.geolocation.getCurrentPosition(async (position) => {
+  return getCurrentLocation({
+    enableHighAccuracy: true,
+    timeout: 15000,
+    maximumAge: 0,
+  }).then(async (position) => {
     const { latitude, longitude } = position.coords;
-
     try {
       const { data } = await axios.get<{
         display_name?: string;
@@ -53,25 +58,22 @@ const requestLocation = (
         address.county ||
         "Your Location",
       );
-      resolve(nextLocation);
+      return nextLocation;
     } catch (error) {
       console.error("Location reverse geocoding error:", error);
       setLocation({ latitude, longitude, formattedAddress: "Current Location" });
       setCity("Your Location");
-      resolve(null);
-    } finally {
-      setLoadingLocation(false);
+      return null;
     }
-  }, (error) => {
-    console.error("Browser geolocation error:", error);
+  }).catch((error: unknown) => {
+    console.error("Could not get current location:", error);
+    const permissionDenied = error instanceof LocationPermissionError ||
+      (typeof error === "object" && error !== null && "code" in error && error.code === 1);
+    setCity(permissionDenied ? "Location permission needed" : "Location unavailable");
+    return null;
+  }).finally(() => {
     setLoadingLocation(false);
-    setCity(error.code === error.PERMISSION_DENIED ? "Location permission needed" : "Location unavailable");
-    resolve(null);
-  }, {
-    enableHighAccuracy: true,
-    timeout: 15000,
-    maximumAge: 0,
-  }));
+  });
 };
 
 export const AppProvider = ({ children }: AppProviderProps) => {
@@ -86,6 +88,140 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   const [cart, setCart] = useState<ICart[]>([]);
   const [subTotal, setSubTotal] = useState(0);
   const [quantity, setQuantity] = useState(0);
+  const userId = user?._id;
+  const userRole = user?.role;
+
+  const logout = useCallback(async () => {
+    let pushCleanupError: unknown;
+
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await PushNotifications.removeAllListeners();
+        await pendingFcmTokenRegistration;
+        const fcmToken = localStorage.getItem(FCM_TOKEN_KEY);
+        const authToken = localStorage.getItem("token");
+        if (fcmToken && authToken) {
+          await axios.delete(`${realtimeService}/api/v1/push/fcm-tokens`, {
+            data: { fcmToken },
+            headers: { Authorization: `Bearer ${authToken}` },
+          });
+        }
+      } catch (error) {
+        pushCleanupError = error;
+        console.error("Could not remove the native push registration during logout:", error);
+      }
+
+      try {
+        await PushNotifications.unregister();
+      } catch (error) {
+        pushCleanupError ??= error;
+        console.error("Could not unregister native push notifications:", error);
+      } finally {
+        localStorage.removeItem(FCM_TOKEN_KEY);
+      }
+    }
+
+    localStorage.removeItem("token");
+    setUser(null);
+    setIsAuth(false);
+
+    if (pushCleanupError) {
+      throw new Error("You were logged out, but push cleanup did not complete. Please check your connection.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (
+      !Capacitor.isNativePlatform() ||
+      !userId ||
+      (userRole !== "merchant" && userRole !== "rider")
+    ) {
+      return;
+    }
+
+    let active = true;
+    const listenerHandles: Array<{ remove: () => Promise<void> }> = [];
+    const setupNativePush = async () => {
+      const currentPermission = await PushNotifications.checkPermissions();
+      const permission = currentPermission.receive === "granted"
+        ? currentPermission
+        : await PushNotifications.requestPermissions();
+
+      if (!active) return;
+      if (permission.receive !== "granted") {
+        throw new Error("Allow notifications in Android settings to receive order alerts.");
+      }
+
+      if (Capacitor.getPlatform() === "android") {
+        await PushNotifications.createChannel({
+          id: ORDER_CHANNEL_ID,
+          name: "ProneX order alerts",
+          description: "New orders and delivery requests",
+          importance: 5,
+          sound: "order_alert.mp3",
+        });
+      }
+      if (!active) return;
+
+      const registrationListener = await PushNotifications.addListener("registration", ({ value }) => {
+        if (!active || !value) return;
+
+        localStorage.setItem(FCM_TOKEN_KEY, value);
+        const authToken = localStorage.getItem("token");
+        if (!authToken) return;
+
+        pendingFcmTokenRegistration = axios.post(
+          `${realtimeService}/api/v1/push/fcm-tokens`,
+          { fcmToken: value },
+          { headers: { Authorization: `Bearer ${authToken}` } },
+        ).then(() => undefined).catch((error: unknown) => {
+          console.error("Could not register the FCM token with realtime:", error);
+          if (active) toast.error("Native order alerts could not be connected. Please try again.");
+        });
+      });
+      if (!active) {
+        await registrationListener.remove();
+        return;
+      }
+      listenerHandles.push(registrationListener);
+
+      const registrationErrorListener = await PushNotifications.addListener("registrationError", (error) => {
+        console.error("Native push registration failed:", error);
+        if (active) toast.error("Could not enable native notifications. Check Firebase and Android notification settings.");
+      });
+      if (!active) {
+        await registrationErrorListener.remove();
+        return;
+      }
+      listenerHandles.push(registrationErrorListener);
+
+      const notificationActionListener = await PushNotifications.addListener(
+        "pushNotificationActionPerformed",
+        () => window.location.assign("/"),
+      );
+      if (!active) {
+        await notificationActionListener.remove();
+        return;
+      }
+      listenerHandles.push(notificationActionListener);
+
+      if (active) await PushNotifications.register();
+    };
+
+    void setupNativePush().catch((error: unknown) => {
+      console.error("Could not set up native order notifications:", error);
+      if (active) {
+        toast.error(error instanceof Error ? error.message : "Could not set up native order notifications.");
+      }
+    });
+
+    return () => {
+      active = false;
+      void Promise.all(listenerHandles.map((handle) => handle.remove())).catch((error: unknown) => {
+        console.error("Could not remove native push listeners:", error);
+      });
+    };
+  }, [userId, userRole]);
 
   const fetchUser = useCallback(async () => {
     const token = localStorage.getItem("token");
@@ -178,6 +314,7 @@ export const AppProvider = ({ children }: AppProviderProps) => {
       setUser,
       setIsAuth,
       setLoading,
+      logout,
       location,
       setLocation,
       loadingLocation,

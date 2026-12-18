@@ -384,30 +384,20 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                                 <span className="text-sm font-semibold">Business category <span className="text-[#e23744]">*</span></span>
                                                 <span className="text-xs text-[#969e98]">Choose the best match</span>
                                             </div>
-                                            <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
-                                                {BUSINESS_CATEGORIES.map((category) => {
-                                                    const isSelected = selectedCategoryId === category.id;
-                                                    return (
-                                                        <button
-                                                            key={category.id}
-                                                            type="button"
-                                                            onClick={() => setSelectedCategoryId(category.id)}
-                                                            className={`flex items-center gap-3 rounded-xl border px-3 py-2.5 text-left transition ${
-                                                                isSelected
-                                                                    ? "border-[#e23744] bg-[#fff3f2] shadow-[0_8px_24px_-18px_rgba(226,55,68,0.85)]"
-                                                                    : "border-[#e4e8e5] bg-white hover:border-[#d7ddd9] hover:bg-[#fafbfa]"
-                                                            }`}
-                                                        >
-                                                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#f6f1ee] text-lg">{category.icon}</span>
-                                                            <span className="min-w-0">
-                                                                <span className="block text-[12px] font-semibold text-[#2d3532]">{category.name}</span>
-                                                                <span className="block text-[10px] text-[#7d867f]">{category.group}</span>
-                                                            </span>
-                                                            {isSelected && <span className="ml-auto inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#e23744] text-[10px] font-bold text-white">✓</span>}
-                                                        </button>
-                                                    );
-                                                })}
-                                            </div>
+                                            <select
+                                                value={selectedCategoryId}
+                                                onChange={(event) => setSelectedCategoryId(event.target.value)}
+                                                required
+                                                aria-label="Business category"
+                                                className="h-12 w-full rounded-lg border border-[#dfe3dd] bg-white px-3 text-sm text-[#2d3532] outline-none transition focus:border-[#e23744] focus:ring-3 focus:ring-[#e23744]/10"
+                                            >
+                                                <option value="" disabled>Select a business category</option>
+                                                {BUSINESS_CATEGORIES.map((category) => (
+                                                    <option key={category.id} value={category.id}>
+                                                        {category.icon} {category.name} — {category.group}
+                                                    </option>
+                                                ))}
+                                            </select>
                                         </div>
 
                                         <div>

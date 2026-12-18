@@ -2,35 +2,56 @@ import User from "../model/User.js";
 import jwt from "jsonwebtoken";
 import TryCatch from "../middlewares/trycatch.js";
 import { AuthenticatedRequest } from "../middlewares/isAuth.js";
-import { oauth2client } from "../config/googleConfig.js";
+import { GOOGLE_CLIENT_ID, oauth2client } from "../config/googleConfig.js";
 import axios from "axios";
 import { isAdminEmail } from "../config/admin.js";
 
 export const loginUser = TryCatch(async (req, res) => {
 
-    const { code } = req.body as { code?: string };
-    if(!code){
-        res.status(400).json({ message: "Code is required"});
+    const { code, idToken } = (req.body ?? {}) as { code?: unknown; idToken?: unknown };
+    let email: string;
+    let name: string;
+    let picture: string | undefined;
+
+    if (typeof idToken === "string" && idToken.length > 0) {
+        const ticket = await oauth2client.verifyIdToken({
+            idToken,
+            audience: GOOGLE_CLIENT_ID,
+        });
+        const payload = ticket.getPayload();
+        if (!payload?.email || payload.email_verified !== true) {
+            res.status(401).json({ message: "Google account email is not verified." });
+            return;
+        }
+        email = payload.email;
+        name = payload.name || payload.given_name || payload.email;
+        picture = payload.picture;
+    } else if (typeof code === "string" && code.length > 0) {
+        const googleRes = await oauth2client.getToken(code);
+        oauth2client.setCredentials(googleRes.tokens);
+
+        const userRes = await axios.get("https://www.googleapis.com/oauth2/v1/userinfo", {
+            params: {
+                alt: "json",
+                access_token: googleRes.tokens.access_token,
+            },
+        });
+        ({ email, name, picture } = userRes.data);
+    } else {
+        res.status(400).json({ message: "A Google authorization code or ID token is required." });
         return;
     }
 
-    const googleRes = await oauth2client.getToken(code);
-    oauth2client.setCredentials(googleRes.tokens);
-
-    const userRes = await axios.get("https://www.googleapis.com/oauth2/v1/userinfo", {
-        params: {
-            alt: "json",
-            access_token: googleRes.tokens.access_token,
-        },
-    });
-
-    const {email, name, picture} = userRes.data;
+    if (!email || !name) {
+        res.status(401).json({ message: "Google did not return a valid user profile." });
+        return;
+    }
     let user = await User.findOne({ email });
     if(!user){
         user = await User.create({
             email,
             name,
-            image: picture,    
+            ...(picture ? { image: picture } : {}),
         });
     }
     const shouldBeAdmin = isAdminEmail(email);

@@ -13,6 +13,7 @@ import { businessService } from "../config";
 import L from "leaflet";
 import { LuLocateFixed } from "react-icons/lu";
 import { BiLoader, BiPlus, BiTrash } from "react-icons/bi";
+import { getCurrentLocation } from "../utils/geolocation";
 // 🔧 Fix leaflet marker icon issue
 delete (L.Icon.Default.prototype as any)._getIconUrl;
 L.Icon.Default.mergeOptions({
@@ -76,19 +77,19 @@ onLocate,
 onLocate: (lat: number, lng: number) => void;
 }) => {
 const map = useMap();
-const locateUser = () => {
-if (!navigator.geolocation) {
-toast.error("Geolocation not supported");
-return;
+const locateUser = async () => {
+try {
+const { coords } = await getCurrentLocation({
+enableHighAccuracy: true,
+timeout: 15000,
+maximumAge: 0,
+});
+map.flyTo([coords.latitude, coords.longitude], 16, { animate: true });
+onLocate(coords.latitude, coords.longitude);
+} catch (error) {
+console.error("Could not get current location for address selection:", error);
+toast.error("Allow location access and try again");
 }
-navigator.geolocation.getCurrentPosition(
-(pos) => {
-const { latitude, longitude } = pos.coords;
-map.flyTo([latitude, longitude], 16, { animate: true });
-onLocate(latitude, longitude);
-},
-() => toast.error("Location permission denied")
-);
 };
 return (
 <button

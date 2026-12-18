@@ -2,10 +2,12 @@
 
 import { useState } from "react"
 import { useNavigate } from "react-router-dom";
-import { authService } from "../config";
+import { authService, googleWebClientId } from "../config";
 import axios from "axios";
 import toast from "react-hot-toast";
 import { useGoogleLogin } from '@react-oauth/google';
+import { Capacitor } from "@capacitor/core";
+import { SocialLogin } from "@capgo/capacitor-social-login";
 import {FcGoogle} from  "react-icons/fc"
 import { motion, useReducedMotion } from "framer-motion";
 import { useAppData } from "../context/AppContext";
@@ -13,10 +15,7 @@ import type { User } from "../types";
 import { FiMoreVertical } from "react-icons/fi";
 import logo from "../assets/logo.png";
 
-
-
-
-
+let nativeGoogleInitialization: Promise<void> | null = null;
 
 const Login = () => {
 
@@ -27,11 +26,10 @@ const Login = () => {
     const shouldReduceMotion = useReducedMotion();
     const { setIsAuth, setUser } = useAppData();
 
-    const responseGoogle = async (authResult: { code: string }) => {
-        setLoading(true);
+    const completeLogin = async (credentials: { code?: string; idToken?: string }) => {
         try {
             const result = await axios.post<{ token: string; user: User; message: string }>(`${authService}/api/auth/login`, {
-                code: authResult.code,
+                ...credentials,
             });
             let token = result.data.token;
             let user = result.data.user;
@@ -68,11 +66,54 @@ const Login = () => {
         }
     }
 
+    const responseGoogle = async (authResult: { code: string }) => {
+        setLoading(true);
+        await completeLogin({ code: authResult.code });
+    }
+
+    const nativeGoogleLogin = async () => {
+        setLoading(true);
+        try {
+            if (!nativeGoogleInitialization) {
+                nativeGoogleInitialization = SocialLogin.initialize({
+                    google: {
+                        webClientId: googleWebClientId,
+                        mode: "online",
+                    },
+                }).catch((error: unknown) => {
+                    nativeGoogleInitialization = null;
+                    throw error;
+                });
+            }
+            await nativeGoogleInitialization;
+            const response = await SocialLogin.login({
+                provider: "google",
+                options: {},
+            });
+            if (response.result.responseType !== "online" || !response.result.idToken) {
+                throw new Error("Google did not return an ID token.");
+            }
+            await completeLogin({ idToken: response.result.idToken });
+        } catch (error) {
+            console.error("Native Google sign-in failed:", error);
+            toast.error("Google sign-in failed. Check the Android OAuth client setup and try again.");
+            setLoading(false);
+        }
+    }
+
     const googleLogin = useGoogleLogin({
         onSuccess: responseGoogle,
         onError: () => toast.error("Google sign-in failed. Please try again."),
         flow: 'auth-code',
     });
+
+    const handleGoogleLogin = () => {
+        if (Capacitor.isNativePlatform()) {
+            void nativeGoogleLogin();
+            return;
+        }
+        googleLogin();
+    };
 
   return (
     <main className="relative min-h-[100svh] overflow-hidden bg-[#F4F5F0] text-[#302A24]">
@@ -207,7 +248,7 @@ const Login = () => {
                     </p>
 
                     <motion.button
-                        onClick={googleLogin}
+                        onClick={handleGoogleLogin}
                         disabled={loading}
                         aria-busy={loading}
                         whileHover={!shouldReduceMotion && !loading ? { y: -2 } : undefined}
