@@ -6,9 +6,11 @@ import {
 } from "@capacitor/geolocation";
 
 export interface LocationPosition {
+  precision: "precise" | "approximate" | "unknown";
   coords: {
     latitude: number;
     longitude: number;
+    accuracy: number;
   };
 }
 
@@ -19,56 +21,134 @@ export class LocationPermissionError extends Error {
   }
 }
 
-const hasLocationPermission = (status: { location: string; coarseLocation: string }) =>
+const hasCoarseLocationPermission = (status: { location: string; coarseLocation: string }) =>
   status.location === "granted" || status.coarseLocation === "granted";
 
 let pendingPermissionRequest: Promise<void> | null = null;
 
-const ensureNativeLocationPermission = async () => {
+const ensureNativeLocationPermission = async (): Promise<"precise" | "approximate"> => {
   if (pendingPermissionRequest) {
     await pendingPermissionRequest;
-    return;
+    const current = await Geolocation.checkPermissions();
+    if (current.location === "granted") return "precise";
+    if (hasCoarseLocationPermission(current)) return "approximate";
+    throw new LocationPermissionError();
   }
 
-  const request = async () => {
+  const request = async (): Promise<"precise" | "approximate"> => {
     const current = await Geolocation.checkPermissions();
-    if (hasLocationPermission(current)) return;
+    if (current.location === "granted") return "precise";
+    if (hasCoarseLocationPermission(current)) return "approximate";
 
     const requested = await Geolocation.requestPermissions({ permissions: ["location"] });
-    if (!hasLocationPermission(requested)) throw new LocationPermissionError();
+    if (requested.location === "granted") return "precise";
+    if (hasCoarseLocationPermission(requested)) return "approximate";
+    throw new LocationPermissionError();
   };
 
-  pendingPermissionRequest = request();
+  const requestPromise = request();
+  pendingPermissionRequest = requestPromise.then(() => undefined);
   try {
-    await pendingPermissionRequest;
+    return await requestPromise;
   } finally {
     pendingPermissionRequest = null;
   }
 };
 
-const normalizePosition = (position: Pick<CapacitorPosition, "coords"> | GeolocationPosition): LocationPosition => ({
+const normalizePosition = (
+  position: Pick<CapacitorPosition, "coords"> | GeolocationPosition,
+  precision: LocationPosition["precision"],
+): LocationPosition => ({
+  precision,
   coords: {
     latitude: position.coords.latitude,
     longitude: position.coords.longitude,
+    accuracy: position.coords.accuracy,
   },
+});
+
+const getErrorCode = (error: unknown): string | number | undefined =>
+  typeof error === "object" && error !== null && "code" in error
+    ? error.code as string | number
+    : undefined;
+
+const canRetryWithBalancedAccuracy = (error: unknown) => {
+  if (error instanceof LocationPermissionError) return false;
+  const code = getErrorCode(error);
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  return code !== 1 &&
+    code !== "OS-PLUG-GLOC-0003" &&
+    code !== "OS-PLUG-GLOC-0007" &&
+    !message.includes("permission") &&
+    !message.includes("location services are not enabled");
+};
+
+export const getLocationErrorMessage = (error: unknown): string => {
+  if (error instanceof LocationPermissionError) {
+    return "Location permission is off. Allow approximate or precise location in Android settings, then try again.";
+  }
+
+  const code = getErrorCode(error);
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  if (code === 1 || code === "OS-PLUG-GLOC-0003" || message.includes("permission")) {
+    return "Location permission was denied. Allow location access in app settings, then try again.";
+  }
+  if (code === "OS-PLUG-GLOC-0007" || message.includes("location services are not enabled")) {
+    return "Device Location is turned off. Turn it on and try again.";
+  }
+  if (code === 3 || code === "OS-PLUG-GLOC-0010" || message.includes("in time") || message.includes("timeout")) {
+    return "Could not get a location fix in time. Turn on Location and try again outdoors.";
+  }
+  if (code === "OS-PLUG-GLOC-0014" || code === "OS-PLUG-GLOC-0015" || message.includes("google play services")) {
+    return "Google Play location services are unavailable. Update or enable Google Play services and try again.";
+  }
+  return "Could not get your location. Check that device Location is on and try again.";
+};
+
+const highAccuracyOptions = (options?: CapacitorPositionOptions): CapacitorPositionOptions => ({
+  ...options,
+  enableHighAccuracy: true,
+  timeout: 15000,
+  maximumAge: 10000,
+});
+
+const balancedOptions = (options?: CapacitorPositionOptions): CapacitorPositionOptions => ({
+  ...options,
+  enableHighAccuracy: false,
+  timeout: 15000,
+  maximumAge: 60000,
 });
 
 export const getCurrentLocation = async (
   options?: CapacitorPositionOptions,
 ): Promise<LocationPosition> => {
   if (Capacitor.isNativePlatform()) {
-    await ensureNativeLocationPermission();
-    return normalizePosition(await Geolocation.getCurrentPosition(options));
+    const permissionPrecision = await ensureNativeLocationPermission();
+    if (permissionPrecision === "approximate") {
+      const position = await Geolocation.getCurrentPosition(balancedOptions(options));
+      return normalizePosition(position, "approximate");
+    }
+
+    try {
+      const position = await Geolocation.getCurrentPosition(highAccuracyOptions(options));
+      return normalizePosition(position, "precise");
+    } catch (error) {
+      if (!canRetryWithBalancedAccuracy(error)) throw error;
+      const position = await Geolocation.getCurrentPosition(balancedOptions(options));
+      return normalizePosition(position, "approximate");
+    }
   }
 
   if (!navigator.geolocation) throw new Error("Geolocation is not supported by this browser.");
-  return new Promise((resolve, reject) => {
-    navigator.geolocation.getCurrentPosition(
-      (position) => resolve(normalizePosition(position)),
-      reject,
-      options,
-    );
+  const getPosition = (requestOptions: PositionOptions) => new Promise<GeolocationPosition>((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, requestOptions);
   });
+  try {
+    return normalizePosition(await getPosition(highAccuracyOptions(options)), "precise");
+  } catch (error) {
+    if (!canRetryWithBalancedAccuracy(error)) throw error;
+    return normalizePosition(await getPosition(balancedOptions(options)), "approximate");
+  }
 };
 
 export const watchCurrentLocation = async (
@@ -77,12 +157,15 @@ export const watchCurrentLocation = async (
   options?: CapacitorPositionOptions,
 ): Promise<() => void> => {
   if (Capacitor.isNativePlatform()) {
-    await ensureNativeLocationPermission();
-    const id = await Geolocation.watchPosition(options ?? {}, (position, error) => {
+    const permissionPrecision = await ensureNativeLocationPermission();
+    const watchOptions = permissionPrecision === "approximate"
+      ? { ...options, enableHighAccuracy: false }
+      : options ?? {};
+    const id = await Geolocation.watchPosition(watchOptions, (position, error) => {
       if (error) {
         onError(error);
       } else if (position) {
-        onPosition(normalizePosition(position));
+        onPosition(normalizePosition(position, permissionPrecision));
       }
     });
     return () => {
@@ -94,7 +177,7 @@ export const watchCurrentLocation = async (
 
   if (!navigator.geolocation) throw new Error("Geolocation is not supported by this browser.");
   const id = navigator.geolocation.watchPosition(
-    (position) => onPosition(normalizePosition(position)),
+    (position) => onPosition(normalizePosition(position, "unknown")),
     onError,
     options,
   );

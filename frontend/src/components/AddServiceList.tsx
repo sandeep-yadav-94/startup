@@ -3,6 +3,7 @@ import { useState } from "react";
 import { businessService } from "../config";
 import toast from "react-hot-toast";
 import { BiUpload } from "react-icons/bi";
+import { compressImageForUpload } from "../utils/compressImage";
 
 const AddServiceList = ({ onServiceAdded }: { onServiceAdded: () => void }) => {
     const [name, setName] = useState("");
@@ -25,14 +26,17 @@ const AddServiceList = ({ onServiceAdded }: { onServiceAdded: () => void }) => {
             return;
         }
 
-        const formData = new FormData();
-        formData.append("name", name);
-        formData.append("description", description);
-        formData.append("price", price);
-        formData.append("file", image);
-
         try {
             setLoading(true);
+            const compressedImage = await compressImageForUpload(image);
+            if (compressedImage.size > 5 * 1024 * 1024) {
+                throw new Error("Compressed image must be 5 MB or smaller.");
+            }
+            const formData = new FormData();
+            formData.append("name", name);
+            formData.append("description", description);
+            formData.append("price", price);
+            formData.append("file", compressedImage);
             await axios.post(`${businessService}/api/service/new`, formData, {
                 headers: {
                     Authorization: `Bearer ${localStorage.getItem("token")}`,
@@ -42,8 +46,11 @@ const AddServiceList = ({ onServiceAdded }: { onServiceAdded: () => void }) => {
             resetForm();
             onServiceAdded();
         } catch (error) {
-            console.log(error);
-            toast.error("failed to add seevice");
+            console.error("Could not add merchant service:", error);
+            const message = axios.isAxiosError<{ message?: string }>(error)
+                ? error.response?.data?.message
+                : error instanceof Error ? error.message : undefined;
+            toast.error(typeof message === "string" ? message : "Could not add service. Please try again.");
         } finally {
             setLoading(false);
         }

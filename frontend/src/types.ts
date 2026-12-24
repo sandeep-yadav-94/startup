@@ -10,6 +10,8 @@ export interface Location {
   latitude: number;
   longitude: number;
   formattedAddress: string;
+  accuracy?: number;
+  precision?: "precise" | "approximate" | "unknown";
 }
 
 export interface AppContextType {
@@ -22,9 +24,10 @@ export interface AppContextType {
   setLocation: (location: Location | null) => void;
   loadingLocation: boolean;
   setLoadingLocation: (loading: boolean) => void;
+  locationError: string | null;
   city: string;
   setCity: (city: string) => void;
-  refreshLocation: () => Promise<Location | null>;
+  refreshLocation: (showErrorToast?: boolean) => Promise<Location | null>;
   setUser: React.Dispatch<React.SetStateAction<User | null>>;
   setIsAuth: React.Dispatch<React.SetStateAction<boolean>>;
   setLoading: React.Dispatch<React.SetStateAction<boolean>>;

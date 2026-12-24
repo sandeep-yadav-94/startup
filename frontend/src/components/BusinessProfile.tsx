@@ -129,18 +129,22 @@ const BusinessProfile = ({ business, isMerchant, onUpdate }: Props) => {
     const updateLocation = async () => {
         try {
             setUpdatingLocation(true);
-            const location = await refreshLocation();
-            if (!location) {
-                toast.error("Unable to get your precise address. Check location permission and try again.");
-                return;
-            }
+            const location = await refreshLocation(true);
+            if (!location) return;
             const { data } = await axios.put<{ message: string; business: IBusiness }>(
                 `${businessService}/api/business/location`,
                 location,
                 { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
             );
             onUpdate(data.business);
-            toast.success(data.message);
+            if (location.precision === "approximate") {
+                const accuracyNotice = location.accuracy
+                    ? ` (about ${Math.round(location.accuracy)} m accuracy)`
+                    : "";
+                toast(`Saved using approximate location${accuracyNotice}. Verify the address on the map.`);
+            } else {
+                toast.success(data.message);
+            }
         } catch (error: unknown) {
             const message = axios.isAxiosError<{ message?: string }>(error)
                 ? error.response?.data?.message

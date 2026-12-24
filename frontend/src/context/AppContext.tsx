@@ -5,7 +5,7 @@ import toast from "react-hot-toast";
 import { authService, businessService, realtimeService } from "../config";
 import axios from "axios";
 import type { AppContextType, ICart, Location, User } from "../types";
-import { getCurrentLocation, LocationPermissionError } from "../utils/geolocation";
+import { getCurrentLocation, getLocationErrorMessage } from "../utils/geolocation";
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 const FCM_TOKEN_KEY = "pronexFcmToken";
@@ -21,14 +21,25 @@ const requestLocation = (
   setLocation: AppContextType["setLocation"],
   setCity: AppContextType["setCity"],
   setLoadingLocation: AppContextType["setLoadingLocation"],
+  setLocationError: React.Dispatch<React.SetStateAction<string | null>>,
+  showErrorToast: boolean,
 ): Promise<Location | null> => {
   setLoadingLocation(true);
+  setLocationError(null);
   return getCurrentLocation({
     enableHighAccuracy: true,
     timeout: 15000,
-    maximumAge: 0,
+    maximumAge: 10000,
   }).then(async (position) => {
     const { latitude, longitude } = position.coords;
+    const nextLocation: Location = {
+      latitude,
+      longitude,
+      accuracy: position.coords.accuracy,
+      precision: position.precision,
+      formattedAddress: "Current location",
+    };
+    setLocation(nextLocation);
     try {
       const { data } = await axios.get<{
         display_name?: string;
@@ -41,14 +52,13 @@ const requestLocation = (
         };
       }>(`${businessService}/api/address/reverse`, {
         params: { lat: latitude, lng: longitude },
+        timeout: 10000,
       });
 
-      const nextLocation = {
-        latitude,
-        longitude,
+      const resolvedLocation = {
+        ...nextLocation,
         formattedAddress: data.display_name || "Current location",
       };
-      setLocation(nextLocation);
 
       const address = data.address ?? {};
       setCity(
@@ -59,18 +69,21 @@ const requestLocation = (
         address.county ||
         "Your Location",
       );
-      return nextLocation;
+      setLocation(resolvedLocation);
+      return resolvedLocation;
     } catch (error) {
       console.error("Location reverse geocoding error:", error);
-      setLocation({ latitude, longitude, formattedAddress: "Current Location" });
+      const fallbackLocation = { ...nextLocation, formattedAddress: "Current location" };
+      setLocation(fallbackLocation);
       setCity("Your Location");
-      return null;
+      return fallbackLocation;
     }
   }).catch((error: unknown) => {
     console.error("Could not get current location:", error);
-    const permissionDenied = error instanceof LocationPermissionError ||
-      (typeof error === "object" && error !== null && "code" in error && error.code === 1);
-    setCity(permissionDenied ? "Location permission needed" : "Location unavailable");
+    const message = getLocationErrorMessage(error);
+    setLocationError(message);
+    if (showErrorToast) toast.error(message);
+    setCity(message.includes("permission") ? "Location permission needed" : "Location unavailable");
     return null;
   }).finally(() => {
     setLoadingLocation(false);
@@ -87,6 +100,7 @@ export const AppProvider = ({ children }: AppProviderProps) => {
 
   const [location, setLocation] = useState<Location | null>(null);
   const [loadingLocation, setLoadingLocation] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
   const [city, setCity] = useState("fetching location...");
 
   const [cart, setCart] = useState<ICart[]>([]);
@@ -313,7 +327,8 @@ export const AppProvider = ({ children }: AppProviderProps) => {
   }, [user]);
 
   const refreshLocation = useCallback(
-    () => requestLocation(setLocation, setCity, setLoadingLocation),
+    (showErrorToast = false) =>
+      requestLocation(setLocation, setCity, setLoadingLocation, setLocationError, showErrorToast),
     [],
   );
 
@@ -362,6 +377,7 @@ export const AppProvider = ({ children }: AppProviderProps) => {
       setLocation,
       loadingLocation,
       setLoadingLocation,
+      locationError,
       city,
       setCity,
       refreshLocation,

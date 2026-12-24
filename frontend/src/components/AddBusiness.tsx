@@ -29,7 +29,7 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
     const [dragging, setDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    const { city, loadingLocation, location, refreshLocation } = useAppData();
+    const { city, loadingLocation, location, locationError, refreshLocation } = useAppData();
 
     useEffect(() => () => {
         if (imagePreview) URL.revokeObjectURL(imagePreview);
@@ -66,21 +66,19 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
             toast.error("Choose a category for your business");
             return;
         }
-        if (!/^\d{6,20}$/.test(accountNumber.trim())) {
+        const cleanAccountNumber = accountNumber.trim();
+        const cleanIfscCode = ifscCode.trim().toUpperCase();
+        if (cleanAccountNumber && !/^\d{6,20}$/.test(cleanAccountNumber)) {
             toast.error("Enter a valid bank account number");
             return;
         }
-        if (!/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifscCode.trim().toUpperCase())) {
+        if (cleanIfscCode && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfscCode)) {
             toast.error("Enter a valid IFSC code");
             return;
         }
         const cleanUpiId = upiId.trim();
         if (cleanUpiId && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(cleanUpiId)) {
             toast.error("Enter a valid UPI ID");
-            return;
-        }
-        if (!cleanUpiId && !upiQrCode) {
-            toast.error("Enter a UPI ID or upload your UPI QR code");
             return;
         }
         if (!image) {
@@ -106,8 +104,8 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
         formData.append("formattedAddress", location.formattedAddress);
         formData.append("file", image);
         formData.append("phone", cleanPhone);
-        formData.append("accountNumber", accountNumber.trim());
-        formData.append("ifscCode", ifscCode.trim().toUpperCase());
+        if (cleanAccountNumber) formData.append("accountNumber", cleanAccountNumber);
+        if (cleanIfscCode) formData.append("ifscCode", cleanIfscCode);
         if (cleanUpiId) formData.append("upiId", cleanUpiId);
         if (upiQrCode) formData.append("upiQrCode", upiQrCode);
         formData.append("categoryId", selectedCategoryId);
@@ -342,16 +340,16 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
 
                                         <section className="space-y-4 rounded-lg border border-[#e7e9e4] bg-[#fafbf9] p-4">
                                             <div>
-                                                <h3 className="text-sm font-semibold">Payout details</h3>
-                                                <p className="mt-1 text-xs text-[#858d87]">Add bank details and either a UPI ID or QR code.</p>
+                                                <h3 className="text-sm font-semibold">Payout / Bank details <span className="font-normal text-[#858d87]">(Optional — you can add this later from Profile)</span></h3>
+                                                <p className="mt-1 text-xs text-[#858d87]">Add your payout details now or finish setup first and add them later.</p>
                                             </div>
                                             <div className="grid gap-4 sm:grid-cols-2">
                                                 <label className="block">
-                                                    <span className="mb-2 block text-sm font-semibold">Bank account number <span className="text-[#e23744]">*</span></span>
+                                                    <span className="mb-2 block text-sm font-semibold">Bank account number</span>
                                                     <input value={accountNumber} onChange={(event) => setAccountNumber(event.target.value)} type="text" inputMode="numeric" autoComplete="off" maxLength={20} placeholder="Enter account number" className="h-11 w-full rounded-lg border border-[#dfe3dd] bg-white px-3 text-sm outline-none transition placeholder:text-[#a3aaa5] focus:border-[#e23744] focus:ring-3 focus:ring-[#e23744]/10" />
                                                 </label>
                                                 <label className="block">
-                                                    <span className="mb-2 block text-sm font-semibold">IFSC code <span className="text-[#e23744]">*</span></span>
+                                                    <span className="mb-2 block text-sm font-semibold">IFSC code</span>
                                                     <input value={ifscCode} onChange={(event) => setIfscCode(event.target.value.toUpperCase())} type="text" autoComplete="off" maxLength={11} placeholder="e.g. HDFC0001234" className="h-11 w-full rounded-lg border border-[#dfe3dd] bg-white px-3 text-sm uppercase outline-none transition placeholder:text-[#a3aaa5] focus:border-[#e23744] focus:ring-3 focus:ring-[#e23744]/10" />
                                                 </label>
                                                 <label className="block">
@@ -444,9 +442,11 @@ const AddBusiness = ({fetchmyBusiness}:props) => {
                                                         {location && <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#33834a]"><FiCheckCircle size={13} /> DETECTED</span>}
                                                     </div>
                                                     <p className="mt-1 text-sm leading-5 text-[#737b76]">{loadingLocation ? "Finding your location..." : location?.formattedAddress || (city === "Location unavailable" ? "Location access is unavailable." : "Allow location access to add your business.")}</p>
+                                                    {location?.precision === "approximate" && <p className="mt-1 text-xs font-medium text-amber-700">Approximate location (about {Math.round(location.accuracy ?? 0)} m accuracy). Verify your business address before saving.</p>}
+                                                    {!location && locationError && <p role="alert" className="mt-1 text-xs text-red-700">{locationError}</p>}
                                                 </div>
                                                 {!loadingLocation && !location && (
-                                                    <button type="button" onClick={refreshLocation} title="Try location again" aria-label="Try location again" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#e1e5df] bg-white text-[#626b65] transition hover:border-[#e23744] hover:text-[#e23744]"><FiRefreshCw size={15} /></button>
+                                                    <button type="button" onClick={() => void refreshLocation(true)} title="Try location again" aria-label="Try location again" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-[#e1e5df] bg-white text-[#626b65] transition hover:border-[#e23744] hover:text-[#e23744]"><FiRefreshCw size={15} /></button>
                                                 )}
                                                 {loadingLocation && <FiLoader className="mt-2 shrink-0 animate-spin text-[#e23744]" size={17} />}
                                             </div>

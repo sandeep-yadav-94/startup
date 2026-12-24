@@ -34,20 +34,14 @@ export const addBusiness = TryCatch(async(req:AuthenticatedRequest, res)=>{
     const upiQrCodeFile = uploadedFiles && !Array.isArray(uploadedFiles) ? uploadedFiles.upiQrCode?.[0] : undefined;
     const selectedCategory = typeof categoryId === "string" ? getBusinessCategoryById(categoryId) : null;
 
-    if(!/^\d{6,20}$/.test(cleanAccountNumber) || !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfscCode)){
-        return res.status(400).json({
-            message:"Please provide a valid bank account number and IFSC code",
-        })
+    if(cleanAccountNumber && !/^\d{6,20}$/.test(cleanAccountNumber)){
+        return res.status(400).json({message:"Please provide a valid bank account number"});
+    }
+    if(cleanIfscCode && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(cleanIfscCode)){
+        return res.status(400).json({message:"Please provide a valid IFSC code"});
     }
     if(cleanUpiId && !/^[a-zA-Z0-9._-]+@[a-zA-Z0-9.-]+$/.test(cleanUpiId)){
-        return res.status(400).json({
-            message:"Please provide a valid UPI ID",
-        })
-    }
-    if(!cleanUpiId && !upiQrCodeFile){
-        return res.status(400).json({
-            message:"Please provide a UPI ID or UPI QR code",
-        })
+        return res.status(400).json({message:"Please provide a valid UPI ID"});
     }
 
     if(categoryId !== undefined && categoryId !== null && categoryId !== "" && !selectedCategory){
@@ -106,8 +100,8 @@ export const addBusiness = TryCatch(async(req:AuthenticatedRequest, res)=>{
         name,
         description,
         phone:phoneNumber,
-        accountNumber:cleanAccountNumber,
-        ifscCode:cleanIfscCode,
+        accountNumber:cleanAccountNumber || null,
+        ifscCode:cleanIfscCode || null,
         upiId:cleanUpiId || null,
         upiQrCode:upiQrCodeUrl,
         image:uploadResult.url,

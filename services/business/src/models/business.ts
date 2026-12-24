@@ -6,8 +6,8 @@ export interface IBusiness extends Document {
     image:string;
     ownerId:string;
     phone:number;
-    accountNumber:string;
-    ifscCode:string;
+    accountNumber?:string | null;
+    ifscCode?:string | null;
     upiId?:string | null;
     upiQrCode?:string | null;
     isVerified:boolean;
@@ -45,13 +45,13 @@ const schema = new Schema<IBusiness>({
     },
     accountNumber:{
         type:String,
-        required:true,
+        default:null,
         trim:true,
         select:false,
     },
     ifscCode:{
         type:String,
-        required:true,
+        default:null,
         trim:true,
         select:false,
     },
