@@ -1,12 +1,10 @@
 import { Router } from "express";
 import {
-  getCodRemittanceOverview,
   getDashboardOverview,
   getOrderDetails,
-  getSettlementOverview,
+  getQuickSettlementLookup,
   getVerificationOverview,
-  recordCodRemittance,
-  recordSettlement,
+  recordQuickSettlement,
   updateBusinessVerification,
   updateRiderVerification,
 } from "../controllers/admin.js";
@@ -16,10 +14,8 @@ const router = Router();
 
 router.use(isAdmin);
 router.get("/dashboard", getDashboardOverview);
-router.get("/settlements", getSettlementOverview);
-router.post("/settlements", recordSettlement);
-router.get("/cod-remittances", getCodRemittanceOverview);
-router.post("/cod-remittances", recordCodRemittance);
+router.get("/settlements/lookup", getQuickSettlementLookup);
+router.post("/settlements/quick", recordQuickSettlement);
 router.get("/orders/:id", getOrderDetails);
 router.get("/verification", getVerificationOverview);
 router.patch("/businesses/:id/verification", updateBusinessVerification);

@@ -61,7 +61,6 @@ export interface IRider {
 }
 
 interface RiderEarnings {
-  window: { start: string; end: string };
   summary: {
     deliveryCount: number;
     earnings: number;
@@ -75,14 +74,6 @@ interface RiderEarnings {
   };
 }
 
-const formatEarningWindow = (window: RiderEarnings["window"]) => {
-  const formatter = new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Kolkata",
-  });
-  return `${formatter.format(new Date(window.start))} – ${formatter.format(new Date(window.end))} IST`;
-};
 const formatRiderEarnings = (amount: number) => new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
@@ -183,9 +174,8 @@ useEffect(()=>{
     );
     setProfile(data.rider ?? null);
   } catch (error) {
-    setProfile(null);
     console.error("Failed to fetch rider profile:", error);
-    setProfile(null);
+    if (showLoading) setProfile(null);
   } finally {
     if (showLoading) setLoading(false);
   }
@@ -291,17 +281,32 @@ const fetchEarnings = useCallback(async () => {
     setEarningsError("");
   } catch (error: unknown) {
     console.error("Failed to fetch rider earnings:", error);
-    setEarningsError("Your daily earnings could not be loaded. Please refresh.");
+    setEarningsError("Your latest earnings could not be loaded. Please refresh.");
   }
 }, []);
 
 useEffect(() => {
   if (user?.role === "rider") void Promise.resolve().then(fetchEarnings);
   const timer = window.setInterval(() => {
-    if (user?.role === "rider") void fetchEarnings();
-  }, 60_000);
-  return () => window.clearInterval(timer);
-}, [user?.role, fetchEarnings]);
+    if (user?.role === "rider" && document.visibilityState === "visible") {
+      void fetchEarnings();
+      void fetchProfile(false);
+    }
+  }, 5_000);
+  const refreshBalances = () => {
+    if (user?.role === "rider" && document.visibilityState === "visible") {
+      void fetchEarnings();
+      void fetchProfile(false);
+    }
+  };
+  window.addEventListener("focus", refreshBalances);
+  document.addEventListener("visibilitychange", refreshBalances);
+  return () => {
+    window.clearInterval(timer);
+    window.removeEventListener("focus", refreshBalances);
+    document.removeEventListener("visibilitychange", refreshBalances);
+  };
+}, [user?.role, fetchEarnings, fetchProfile]);
 
 useEffect(() => {
   if (!profile?.isAvailble || profile.isBusy || currentOrder) {
@@ -373,18 +378,25 @@ useEffect(() => {
     void fetchProfile(false);
     void fetchEarnings();
   };
+  const onSettlementUpdated = (payload: { entityType?: string }) => {
+    if (payload.entityType !== "rider") return;
+    void fetchProfile(false);
+    void fetchEarnings();
+  };
   const onSocketConnected = () => {
     void fetchCurrentOrder();
   };
 
   socket.on("order:rider_assigned", onOrderAssigned);
   socket.on("order_update", onOrderUpdated);
+  socket.on("settlement:updated", onSettlementUpdated);
   socket.on("connect", onSocketConnected);
   if (socket.connected) void Promise.resolve().then(fetchCurrentOrder);
 
   return () => {
     socket.off("order:rider_assigned", onOrderAssigned);
     socket.off("order_update", onOrderUpdated);
+    socket.off("settlement:updated", onSettlementUpdated);
     socket.off("connect", onSocketConnected);
   };
 }, [socket, fetchCurrentOrder, fetchProfile, fetchEarnings]);
@@ -1067,18 +1079,24 @@ if (!profile) {
           <RiderSummaryCard icon={<FiActivity />} label="Availability" value={profile.isBusy || currentOrder ? "Busy" : profile.isAvailble ? "Online" : "Offline"} detail={profile.isBusy || currentOrder ? "Not receiving requests during delivery" : profile.isAvailble ? "Receiving nearby requests" : "Not receiving requests"} active={profile.isAvailble} />
           <RiderSummaryCard icon={<FiShield />} label="Partner status" value={profile.isVerified ? "Verified" : "In review"} detail={profile.isVerified ? "Profile is approved" : "Awaiting profile review"} active={profile.isVerified} />
           <RiderSummaryCard icon={<FiPackage />} label="Active delivery" value={currentOrder ? `#${currentOrder._id.slice(-6)}` : "No active order"} detail={currentOrder ? currentOrder.status.replaceAll("_", " ") : "Your next delivery starts here"} active={Boolean(currentOrder)} />
-          <RiderSummaryCard icon={<FiDollarSign />} label="COD cash held" value={formatRiderEarnings(profile.cashHeld ?? 0)} detail={`COD earnings due to you: ${formatRiderEarnings(profile.codEarningsDue ?? 0)}`} active={Boolean(profile.cashHeld)} />
+          <RiderSummaryCard
+            icon={<FiDollarSign />}
+            label="COD cash held"
+            value={formatRiderEarnings(earnings?.summary.cashHeld ?? profile.cashHeld ?? 0)}
+            detail={`COD earnings due to you: ${formatRiderEarnings(earnings?.summary.codEarningsDue ?? profile.codEarningsDue ?? 0)}`}
+            active={Boolean(earnings?.summary.cashHeld ?? profile.cashHeld)}
+          />
         </section>
-        {profile.cashFrozen ? (
+        {(earnings?.summary.cashFrozen ?? profile.cashFrozen) ? (
           <p role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">Your rider ID is frozen. Deposit the COD cash with the ProneX office; the account will be restored after the office records the deposit.</p>
-        ) : (profile.cashHeld ?? 0) >= 600 ? (
-          <p role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">COD cash held is {formatRiderEarnings(profile.cashHeld ?? 0)}. Please deposit it at the office soon; your ID freezes at ₹1,000.</p>
+        ) : (earnings?.summary.cashHeld ?? profile.cashHeld ?? 0) >= 600 ? (
+          <p role="status" className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-900">COD cash held is {formatRiderEarnings(earnings?.summary.cashHeld ?? profile.cashHeld ?? 0)}. Please deposit it at the office soon; your ID freezes at ₹1,000.</p>
         ) : null}
 
         <section className="mt-4 rounded-2xl border border-[#DFE9E1] bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
             <div>
-              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#64816F]">Daily rider earnings · 10:40 PM cutoff</p>
+              <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#64816F]">LIVE RIDER EARNINGS</p>
               <h2 className="mt-2 text-2xl font-semibold text-[#2D3C34]">
                 {earnings ? formatRiderEarnings(earnings.summary.earnings) : earningsError ? "Earnings unavailable" : "Loading earnings…"}
               </h2>
@@ -1086,13 +1104,18 @@ if (!profile) {
               {earnings && (
                 <>
                   <p className="mt-1 text-sm text-[#73857A]">{earnings.summary.deliveryCount} paid and delivered order(s) · delivery fees are your earnings</p>
-                  <p className="mt-2 text-xs text-[#8A968E]">{formatEarningWindow(earnings.window)}</p>
+                  <p className="mt-2 text-xs text-[#8A968E]">Total non-COD delivery earnings · COD delivery earnings are shown separately above</p>
                 </>
               )}
             </div>
             <div className="rounded-xl bg-[#ECF4EE] px-4 py-3 text-sm text-[#365343]">
               <p className="font-semibold">Settlement</p>
-              <p className="mt-1">{earnings ? `Pending: ${formatRiderEarnings(earnings.summary.pendingSettlement)}` : "Admin settles after the window closes"}</p>
+              {earnings && (
+                <>
+                  <p className="mt-1">Pending: {formatRiderEarnings(earnings.summary.pendingSettlement)}</p>
+                  <p className="mt-1">Total settled: {formatRiderEarnings(earnings.summary.settledAmount)}</p>
+                </>
+              )}
             </div>
           </div>
         </section>

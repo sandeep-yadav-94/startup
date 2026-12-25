@@ -11,7 +11,6 @@ import Rider from "../models/Rider.js";
 import { IServiceList } from "../models/ServiceList.js";
 import { publishEvent } from "../config/order.publisher.js";
 import Settlement from "../models/Settlement.js";
-import { getCurrentEarningWindow } from "../config/earningWindow.js";
 
 const roundMoney = (amount: number) => Math.round((amount + Number.EPSILON) * 100) / 100;
 const COD_CASH_WARNING_LIMIT = 600;
@@ -145,8 +144,6 @@ export const verifyCodDeliveryOtpInternal = TryCatch(async (req, res) => {
 
 const getCompletedOrderEarnings = async (
     match: Record<string, unknown>,
-    start: Date,
-    end: Date,
 ) => {
     const [summary] = await Order.aggregate<{
         orderCount: number;
@@ -158,7 +155,6 @@ const getCompletedOrderEarnings = async (
                 ...match,
                 paymentStatus: "paid",
                 status: "delivered",
-                deliveredAt: { $gte: start, $lt: end },
             },
         },
         {
@@ -185,30 +181,30 @@ export const getMerchantEarnings = TryCatch(async (req: AuthenticatedRequest, re
         return res.status(404).json({ message: "Business not found" });
     }
 
-    const { start, end } = getCurrentEarningWindow();
     const summary = await getCompletedOrderEarnings(
         { businessId: merchantBusiness._id.toString() },
-        start,
-        end,
     );
     const grossSales = roundMoney(summary.subtotal);
-    const platformCommission = roundMoney(grossSales * 0.02);
-    const settlement = await Settlement.findOne({
-        entityType: "merchant",
-        entityId: merchantBusiness._id.toString(),
-        periodStart: start,
-        periodEnd: end,
-    }).lean();
+    const [settlementSummary] = await Settlement.aggregate<{ settledAmount: number }>([
+        {
+            $match: {
+                entityType: "merchant",
+                entityId: merchantBusiness._id.toString(),
+            },
+        },
+        { $group: { _id: null, settledAmount: { $sum: "$amount" } } },
+    ]);
+    const settledAmount = roundMoney(settlementSummary?.settledAmount ?? 0);
+    const pendingSettlement = roundMoney(Math.max(0, grossSales - settledAmount));
 
     return res.json({
-        window: { start: start.toISOString(), end: end.toISOString() },
         summary: {
             orderCount: summary.orderCount,
             grossSales,
-            platformCommission,
-            netEarnings: roundMoney(grossSales - platformCommission),
-            settledAmount: settlement?.amount ?? 0,
-            pendingSettlement: roundMoney(grossSales - platformCommission - (settlement?.amount ?? 0)),
+            platformCommission: 0,
+            netEarnings: grossSales,
+            settledAmount,
+            pendingSettlement,
         },
     });
 });
@@ -219,28 +215,28 @@ export const getRiderEarnings = TryCatch(async (req: AuthenticatedRequest, res) 
         return res.status(403).json({ message: "Rider access required" });
     }
 
-    const { start, end } = getCurrentEarningWindow();
     const summary = await getCompletedOrderEarnings(
         { riderUserId: user._id.toString(), paymentMethod: { $ne: "cod" } },
-        start,
-        end,
     );
     const riderCash = await Rider.findOne({ userId: user._id.toString() }).lean();
-    const settlement = await Settlement.findOne({
-        entityType: "rider",
-        entityId: user._id.toString(),
-        periodStart: start,
-        periodEnd: end,
-    }).lean();
+    const [settlementSummary] = await Settlement.aggregate<{ settledAmount: number }>([
+        {
+            $match: {
+                entityType: "rider",
+                entityId: user._id.toString(),
+            },
+        },
+        { $group: { _id: null, settledAmount: { $sum: "$amount" } } },
+    ]);
     const earnings = roundMoney(summary.deliveryFees);
+    const settledAmount = roundMoney(settlementSummary?.settledAmount ?? 0);
 
     return res.json({
-        window: { start: start.toISOString(), end: end.toISOString() },
         summary: {
             deliveryCount: summary.orderCount,
             earnings,
-            settledAmount: settlement?.amount ?? 0,
-            pendingSettlement: roundMoney(earnings - (settlement?.amount ?? 0)),
+            settledAmount,
+            pendingSettlement: roundMoney(Math.max(0, earnings - settledAmount)),
             cashHeld: roundMoney(riderCash?.cashHeld ?? 0),
             codEarningsDue: roundMoney(riderCash?.codEarningsDue ?? 0),
             cashFrozen: Boolean(riderCash?.cashFrozen),

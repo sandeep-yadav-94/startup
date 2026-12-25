@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { FiAlertCircle, FiArrowUpRight, FiCalendar, FiCheckCircle, FiClock, FiDollarSign, FiRefreshCw, FiSearch, FiShoppingBag, FiTrendingUp } from "react-icons/fi";
+import { FiAlertCircle, FiArrowUpRight, FiCheckCircle, FiClock, FiDollarSign, FiRefreshCw, FiSearch, FiShoppingBag, FiTrendingUp } from "react-icons/fi";
 import { businessService } from "../config";
 import { useSocket } from "../context/SocketContext";
 import type { IOrder } from "../types";
@@ -11,25 +11,14 @@ import PushNotificationToggle from "./PushNotificationToggle";
 type BookingFilter = "all" | "active" | "completed" | "cancelled";
 
 interface MerchantEarnings {
-  window: { start: string; end: string };
   summary: {
     orderCount: number;
     grossSales: number;
-    platformCommission: number;
     netEarnings: number;
     settledAmount: number;
     pendingSettlement: number;
   };
 }
-
-const formatEarningWindow = (window: MerchantEarnings["window"]) => {
-  const formatter = new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Kolkata",
-  });
-  return `${formatter.format(new Date(window.start))} – ${formatter.format(new Date(window.end))} IST`;
-};
 
 const ACTIVE_STATUSES = ["placed", "accepted", "preparing", "ready_for_rider", "wait for rider", "rider_assigned", "reached", "picked_up"];
 const formatCurrency = (amount: number) => new Intl.NumberFormat("en-IN", {
@@ -99,7 +88,7 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
       setEarningsError("");
     } catch (error: unknown) {
       console.error("Failed to fetch merchant earnings:", error);
-      setEarningsError("Your daily earnings could not be loaded. Please refresh.");
+      setEarningsError("Your latest earnings could not be loaded. Please refresh.");
     }
   }, []);
 
@@ -140,8 +129,17 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
   }, [fetchOrders]);
 
   useEffect(() => {
-    const timer = window.setInterval(() => void fetchEarnings(), 60_000);
-    return () => window.clearInterval(timer);
+    const refreshEarnings = () => {
+      if (document.visibilityState === "visible") void fetchEarnings();
+    };
+    const timer = window.setInterval(refreshEarnings, 5_000);
+    window.addEventListener("focus", refreshEarnings);
+    document.addEventListener("visibilitychange", refreshEarnings);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refreshEarnings);
+      document.removeEventListener("visibilitychange", refreshEarnings);
+    };
   }, [fetchEarnings]);
 
   useEffect(() => {
@@ -155,15 +153,20 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
       fetchOrders();
     };
     const onUpdateOrder = () => fetchOrders();
+    const onSettlementUpdated = (payload: { entityType?: string }) => {
+      if (payload.entityType === "merchant") void fetchEarnings();
+    };
     socket.on("order:new", onNewOrder);
     socket.on("order:rider_assigned", onUpdateOrder);
     socket.on("order_update", onUpdateOrder);
+    socket.on("settlement:updated", onSettlementUpdated);
     return () => {
       socket.off("order:new", onNewOrder);
       socket.off("order:rider_assigned", onUpdateOrder);
       socket.off("order_update", onUpdateOrder);
+      socket.off("settlement:updated", onSettlementUpdated);
     };
-  }, [socket, audioUnlocked, fetchOrders]);
+  }, [socket, audioUnlocked, fetchEarnings, fetchOrders]);
 
   const today = new Date();
   const todaysOrders = orders.filter((order) => {
@@ -294,24 +297,23 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
 
         <div className="rounded-lg border border-[#e5e9e5] bg-[#26312a] p-5 text-white sm:p-6">
           <div className="flex h-10 w-10 items-center justify-center rounded-md bg-white/10 text-[#e9ad7e]"><FiArrowUpRight size={19} /></div>
-          <p className="mt-5 text-[10px] font-bold tracking-[0.14em] text-white/55">DAILY EARNINGS · 10:40 PM CUTOFF</p>
+          <p className="mt-5 text-[10px] font-bold tracking-[0.14em] text-white/55">LIVE EARNINGS · QUICK SETTLEMENT</p>
           {earningsError ? (
             <p role="alert" className="mt-2 text-sm text-[#F3C1AE]">{earningsError}</p>
           ) : earnings ? (
             <>
-              <h3 className="mt-1 text-lg font-semibold">Your net earnings</h3>
-              <p className="mt-2 text-3xl font-semibold">{formatEarningsCurrency(earnings.summary.netEarnings)}</p>
+              <h3 className="mt-1 text-lg font-semibold">Your pending payout</h3>
+              <p className="mt-2 text-3xl font-semibold">{formatEarningsCurrency(earnings.summary.pendingSettlement)}</p>
               <p className="mt-2 text-xs text-white/65">
-                Sales {formatEarningsCurrency(earnings.summary.grossSales)} · 2% platform commission −{formatEarningsCurrency(earnings.summary.platformCommission)}
+                Gross sales {formatEarningsCurrency(earnings.summary.grossSales)} · 0% merchant commission
+              </p>
+              <p className="mt-1 text-xs text-white/65">
+                Total settled {formatEarningsCurrency(earnings.summary.settledAmount)}
               </p>
               <p className="mt-2 text-xs text-white/65">{earnings.summary.orderCount} paid and delivered bookings</p>
-              <div className="mt-4 flex items-start gap-2 border-t border-white/10 pt-4 text-xs leading-5 text-white/75">
-                <FiCalendar className="mt-0.5 shrink-0" size={14} />
-                <span>{formatEarningWindow(earnings.window)} · Settlement by admin after this window closes</span>
-              </div>
             </>
           ) : (
-            <p className="mt-2 text-sm text-white/65">Loading this window’s earnings…</p>
+            <p className="mt-2 text-sm text-white/65">Loading live earnings…</p>
           )}
         </div>
       </section>
@@ -355,7 +357,7 @@ const BusinessOrders = ({ businessId }: { businessId: string }) => {
         </div>
         <div className="flex items-start gap-2 border-t border-[#edf0ed] bg-[#fafbf9] px-5 py-3.5 text-[11px] leading-5 text-[#818a83] sm:px-6">
           <FiAlertCircle className="mt-0.5 shrink-0" size={14} />
-          <p>Daily earnings include only paid and delivered orders. The 2% platform commission is deducted from merchant item sales; the daily window runs from 10:40 PM to 10:40 PM India time. Admin records manual settlements after transferring funds.</p>
+          <p>Pending payout is all paid and delivered item subtotal minus all recorded settlements. Merchant commission is 0%; customer platform fees and rider delivery fees are accounted for separately. Admin records each Captain-round payout after it is handed over.</p>
         </div>
       </section>
     </div>

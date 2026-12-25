@@ -2,75 +2,16 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import type { AdminRequest } from "../middlewares/isAdmin.js";
 import TryCatch from "../middlewares/trycatch.js";
-import { getCurrentEarningWindow, getWindowFromStart, isValidWindowStart, roundMoney } from "../config/earningWindow.js";
 import { Business, CodRemittance, Order, Rider, Settlement, User } from "../models/entities.js";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const MERCHANT_COMMISSION_RATE = 0.02;
+const roundMoney = (amount: number) =>
+  Math.round((amount + Number.EPSILON) * 100) / 100;
 
-const getSettlementWindow = (rawStart: unknown) => {
-  const current = getCurrentEarningWindow();
-  if (rawStart === undefined) return current;
-  if (typeof rawStart !== "string") return null;
+const hasBankPayoutDetails = (profile: { accountNumber?: string; ifscCode?: string }) =>
+  Boolean(profile.accountNumber && profile.ifscCode);
 
-  const start = new Date(rawStart);
-  if (!Number.isFinite(start.getTime()) || !isValidWindowStart(start) || start > current.start) {
-    return null;
-  }
-  return getWindowFromStart(start);
-};
-
-const getSettlementAggregates = (start: Date, end: Date) => Order.aggregate<{
-  merchants: Array<{ _id: string; grossSales: number; orderCount: number }>;
-  riders: Array<{ _id: string; earnings: number; deliveryCount: number }>;
-  totals: Array<{
-    orderCount: number;
-    grossSales: number;
-    deliveryFees: number;
-    customerPlatformFees: number;
-  }>;
-}>([
-  {
-    $match: {
-      paymentStatus: "paid",
-      status: "delivered",
-      deliveredAt: { $gte: start, $lt: end },
-    },
-  },
-  {
-    $facet: {
-      merchants: [
-        { $group: { _id: "$businessId", grossSales: { $sum: "$subtotal" }, orderCount: { $sum: 1 } } },
-      ],
-      riders: [
-        { $match: { riderUserId: { $type: "string", $ne: "" }, paymentMethod: { $ne: "cod" } } },
-        { $group: { _id: "$riderUserId", earnings: { $sum: "$deliveryFee" }, deliveryCount: { $sum: 1 } } },
-      ],
-      totals: [
-        {
-          $group: {
-            _id: null,
-            orderCount: { $sum: 1 },
-            grossSales: { $sum: "$subtotal" },
-            deliveryFees: { $sum: "$deliveryFee" },
-            customerPlatformFees: { $sum: "$platformFee" },
-          },
-        },
-      ],
-    },
-  },
-]);
-
-const hasPayoutDetails = (profile: {
-  accountNumber?: string;
-  ifscCode?: string;
-  upiId?: string;
-  upiQrCode?: string;
-}) => Boolean(
-  (profile.accountNumber && profile.ifscCode) ||
-  profile.upiId ||
-  profile.upiQrCode,
-);
+const hasUpiPayoutDetails = (profile: { upiId?: string; upiQrCode?: string }) =>
+  Boolean(profile.upiId || profile.upiQrCode);
 
 const maskSensitiveValue = (value: string | number | null | undefined) => {
   if (value === undefined || value === null || value === "") return value;
@@ -490,344 +431,405 @@ export const updateRiderVerification = TryCatch(async (req: Request, res: Respon
   });
 });
 
-export const getSettlementOverview = TryCatch(async (req: Request, res: Response) => {
-  const window = getSettlementWindow(req.query.start);
-  if (!window) {
-    return res.status(400).json({ message: "Choose a valid 10:40 PM India-time earning window" });
+const getSettledTotal = async (
+  entityType: "merchant" | "rider",
+  entityId: string,
+  session?: mongoose.ClientSession,
+) => {
+  const aggregation = Settlement.aggregate<{ total: number }>([
+    { $match: { entityType, entityId } },
+    { $group: { _id: null, total: { $sum: "$amount" } } },
+  ]);
+  if (session) aggregation.session(session);
+  const [summary] = await aggregation;
+  return roundMoney(summary?.total ?? 0);
+};
+
+const getEligibleEarnings = async (
+  entityType: "merchant" | "rider",
+  entityId: string,
+  session?: mongoose.ClientSession,
+) => {
+  const match = entityType === "merchant"
+    ? { businessId: entityId }
+    : { riderUserId: entityId, paymentMethod: { $ne: "cod" } };
+  const aggregation = Order.aggregate<{ orderCount: number; amount: number }>([
+    {
+      $match: {
+        ...match,
+        paymentStatus: "paid",
+        status: "delivered",
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        orderCount: { $sum: 1 },
+        amount: { $sum: entityType === "merchant" ? "$subtotal" : "$deliveryFee" },
+      },
+    },
+  ]);
+  if (session) aggregation.session(session);
+  const [summary] = await aggregation;
+  return {
+    orderCount: summary?.orderCount ?? 0,
+    amount: roundMoney(summary?.amount ?? 0),
+  };
+};
+
+export const getQuickSettlementLookup = TryCatch(async (req: Request, res: Response) => {
+  const entityType = req.query.entityType;
+  const identifier = req.query.id;
+  if (
+    (entityType !== "merchant" && entityType !== "rider") ||
+    typeof identifier !== "string" ||
+    !identifier.trim()
+  ) {
+    return res.status(400).json({ message: "Choose a payee type and enter its ID" });
   }
 
-  const [aggregateResult] = await getSettlementAggregates(window.start, window.end);
-  const merchantTotals = aggregateResult?.merchants ?? [];
-  const riderTotals = aggregateResult?.riders ?? [];
-  const summary = aggregateResult?.totals[0] ?? {
-    orderCount: 0,
-    grossSales: 0,
-    deliveryFees: 0,
-    customerPlatformFees: 0,
-  };
-  const merchantIds = merchantTotals.map((entry) => entry._id);
-  const riderUserIds = riderTotals.map((entry) => entry._id);
-  const [businesses, riders, settlements] = await Promise.all([
-    Business.find({ _id: { $in: merchantIds } }).lean(),
-    Rider.find({ userId: { $in: riderUserIds } }).lean(),
-    Settlement.find({ periodStart: window.start, periodEnd: window.end }).lean(),
+  if (entityType === "merchant") {
+    if (!mongoose.isValidObjectId(identifier)) {
+      return res.status(400).json({ message: "Enter the Business ID" });
+    }
+    const business = await Business.findById(identifier).lean();
+    if (!business) return res.status(404).json({ message: "Merchant business not found" });
+    const [earnings, totalSettled, owner] = await Promise.all([
+      getEligibleEarnings("merchant", identifier),
+      getSettledTotal("merchant", identifier),
+      User.findById(business.ownerId).select("name").lean(),
+    ]);
+    return res.json({
+      payee: {
+        entityType,
+        entityId: identifier,
+        name: business.name,
+        owner: owner?.name ?? "Business owner",
+        orderCount: earnings.orderCount,
+        grossSales: earnings.amount,
+        totalSettled,
+        pendingPayout: roundMoney(Math.max(0, earnings.amount - totalSettled)),
+        accountNumber: business.accountNumber ?? null,
+        ifscCode: business.ifscCode ?? null,
+        upiId: business.upiId ?? null,
+        upiQrCode: business.upiQrCode ?? null,
+      },
+    });
+  }
+
+  const riderMatches: Array<Record<string, unknown>> = [{ userId: identifier.trim() }];
+  if (mongoose.isValidObjectId(identifier)) riderMatches.push({ _id: identifier });
+  const rider = await Rider.findOne({ $or: riderMatches }).lean();
+  if (!rider) return res.status(404).json({ message: "Rider not found" });
+  const [earnings, totalSettled, user] = await Promise.all([
+    getEligibleEarnings("rider", rider.userId),
+    getSettledTotal("rider", rider.userId),
+    User.findById(rider.userId).select("name").lean(),
   ]);
-  const ownerIds = businesses.map((entry) => entry.ownerId).filter(Boolean);
-  const userIds = [
-    ...ownerIds,
-    ...riders.map((entry) => entry.userId),
-  ];
-  const users = await User.find({ _id: { $in: userIds } }).select("name email").lean();
-  const usersById = new Map(users.map((entry) => [entry._id.toString(), entry]));
-  const businessesById = new Map(businesses.map((entry) => [entry._id.toString(), entry]));
-  const ridersByUserId = new Map(riders.map((entry) => [entry.userId, entry]));
-  const settlementsByKey = new Map(
-    settlements.map((entry) => [`${entry.entityType}:${entry.entityId}`, entry]),
-  );
-
-  const merchants = merchantTotals.map((entry) => {
-    const profile = businessesById.get(entry._id);
-    const commission = roundMoney(roundMoney(entry.grossSales) * MERCHANT_COMMISSION_RATE);
-    const settlement = settlementsByKey.get(`merchant:${entry._id}`);
-    return {
-      id: entry._id,
-      name: profile?.name ?? "Merchant",
-      owner: usersById.get(profile?.ownerId ?? "")?.name ?? "Business owner",
-      orderCount: entry.orderCount,
-      grossSales: roundMoney(entry.grossSales),
-      platformCommission: commission,
-      earnings: roundMoney(entry.grossSales - commission),
-      settled: Boolean(settlement),
-      settledAt: settlement?.settledAt ?? null,
-      reference: settlement?.reference ?? null,
-      payoutDetailsAvailable: profile ? hasPayoutDetails(profile) : false,
-      accountNumber: profile?.accountNumber ?? null,
-      ifscCode: profile?.ifscCode ?? null,
-      upiId: profile?.upiId ?? null,
-      upiQrCode: profile?.upiQrCode ?? null,
-    };
-  });
-
-  const riderEntries = riderTotals.map((entry) => {
-    const profile = ridersByUserId.get(entry._id);
-    const settlement = settlementsByKey.get(`rider:${entry._id}`);
-    return {
-      id: entry._id,
-      name: usersById.get(entry._id)?.name ?? "Rider",
-      phoneNumber: profile?.phoneNumber ?? null,
-      deliveryCount: entry.deliveryCount,
-      earnings: roundMoney(entry.earnings),
-      settled: Boolean(settlement),
-      settledAt: settlement?.settledAt ?? null,
-      reference: settlement?.reference ?? null,
-      payoutDetailsAvailable: profile ? hasPayoutDetails(profile) : false,
-      accountNumber: profile?.accountNumber ?? null,
-      ifscCode: profile?.ifscCode ?? null,
-      upiId: profile?.upiId ?? null,
-      upiQrCode: profile?.upiQrCode ?? null,
-    };
-  });
-
-  const now = new Date();
-  const currentWindow = getCurrentEarningWindow(now);
-  const windows = Array.from({ length: 8 }, (_, index) => {
-    const start = new Date(currentWindow.start.getTime() - index * DAY_MS);
-    const option = getWindowFromStart(start);
-    return {
-      start: option.start.toISOString(),
-      end: option.end.toISOString(),
-      closed: option.end.getTime() <= now.getTime(),
-    };
-  });
-  const merchantCommission = roundMoney(
-    merchants.reduce((total, entry) => total + entry.platformCommission, 0),
-  );
-  const customerPlatformFees = roundMoney(summary.customerPlatformFees);
-
   return res.json({
-    window: { start: window.start.toISOString(), end: window.end.toISOString() },
-    windows,
-    canSettle: window.end.getTime() <= now.getTime(),
-    summary: {
-      orderCount: summary.orderCount,
-      grossSales: roundMoney(summary.grossSales),
-      deliveryFees: roundMoney(summary.deliveryFees),
-      merchantCommission,
-      customerPlatformFees,
-      platformEarnings: roundMoney(merchantCommission + customerPlatformFees),
-      pendingRiderSettlements: roundMoney(
-        riderEntries.filter((entry) => !entry.settled).reduce((total, entry) => total + entry.earnings, 0),
-      ),
-      pendingMerchantSettlements: roundMoney(
-        merchants.filter((entry) => !entry.settled).reduce((total, entry) => total + entry.earnings, 0),
-      ),
-    },
-    merchants,
-    riders: riderEntries,
-  });
-});
-
-export const getCodRemittanceOverview = TryCatch(async (_req: Request, res: Response) => {
-  const riders = await Rider.find({
-    $or: [
-      { cashHeld: { $gt: 0 } },
-      { codEarningsDue: { $gt: 0 } },
-      { cashFrozen: true },
-    ],
-  }).select("userId phoneNumber cashHeld codEarningsDue cashFrozen isAvailble").lean();
-  const users = await User.find({ _id: { $in: riders.map((rider) => rider.userId) } })
-    .select("name email")
-    .lean();
-  const usersById = new Map(users.map((user) => [user._id.toString(), user]));
-  return res.json({
-    riders: riders.map((rider) => ({
-      riderUserId: rider.userId,
-      name: usersById.get(rider.userId)?.name ?? "Rider",
+    payee: {
+      entityType,
+      entityId: rider.userId,
+      profileId: rider._id.toString(),
+      userId: rider.userId,
+      name: user?.name ?? "Rider",
       phoneNumber: rider.phoneNumber,
+      deliveryCount: earnings.orderCount,
+      earnings: earnings.amount,
+      totalSettled,
+      pendingPayout: roundMoney(Math.max(0, earnings.amount - totalSettled)),
       cashHeld: roundMoney(rider.cashHeld ?? 0),
       codEarningsDue: roundMoney(rider.codEarningsDue ?? 0),
       cashFrozen: Boolean(rider.cashFrozen),
-    })),
+      accountNumber: rider.accountNumber ?? null,
+      ifscCode: rider.ifscCode ?? null,
+      upiId: rider.upiId ?? null,
+      upiQrCode: rider.upiQrCode ?? null,
+    },
   });
 });
 
-export const recordCodRemittance = TryCatch(async (req: AdminRequest, res: Response) => {
-  const { riderUserId, cashReceived, riderEarningsPaid, reference } = req.body as {
-    riderUserId?: unknown;
-    cashReceived?: unknown;
-    riderEarningsPaid?: unknown;
+class QuickSettlementError extends Error {
+  constructor(readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
+
+const emitSettlementUpdate = async (room: string, payload: Record<string, unknown>) => {
+  const realtimeService = process.env.REALTIME_SERVICE;
+  const internalKey = process.env.INTERNAL_SERVICE_KEY;
+  if (!realtimeService || !internalKey) {
+    console.warn("Settlement saved, but live dashboard updates are unavailable: realtime service configuration is missing.");
+    return false;
+  }
+
+  try {
+    const response = await fetch(
+      `${realtimeService.replace(/\/+$/, "")}/api/v1/internal/emit`,
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-internal-key": internalKey,
+        },
+        body: JSON.stringify({
+          event: "settlement:updated",
+          room,
+          payload,
+        }),
+      },
+    );
+    if (!response.ok) {
+      console.error(`Settlement saved, but realtime service returned HTTP ${response.status}.`);
+      return false;
+    }
+    return true;
+  } catch (error: unknown) {
+    console.error("Settlement saved, but the dashboard update could not be broadcast:", error);
+    return false;
+  }
+};
+
+export const recordQuickSettlement = TryCatch(async (req: AdminRequest, res: Response) => {
+  const {
+    entityType,
+    entityId,
+    settlementMethod,
+    reference,
+    settleDeliveryEarnings,
+    settleCodCash,
+    settleCodEarnings,
+  } = req.body as {
+    entityType?: unknown;
+    entityId?: unknown;
+    settlementMethod?: unknown;
     reference?: unknown;
+    settleDeliveryEarnings?: unknown;
+    settleCodCash?: unknown;
+    settleCodEarnings?: unknown;
   };
+  const method = settlementMethod ?? "cash_via_captain";
+  const shouldSettleDeliveryEarnings = settleDeliveryEarnings === true;
+  const shouldSettleCodCash = settleCodCash === true;
+  const shouldSettleCodEarnings = settleCodEarnings === true;
   if (
-    typeof riderUserId !== "string" || !mongoose.isValidObjectId(riderUserId) ||
-    typeof cashReceived !== "boolean" || typeof riderEarningsPaid !== "boolean" ||
-    (!cashReceived && !riderEarningsPaid) || typeof reference !== "string" ||
-    reference.trim().length < 4 || reference.trim().length > 100
+    (entityType !== "merchant" && entityType !== "rider") ||
+    typeof entityId !== "string" ||
+    !mongoose.isValidObjectId(entityId) ||
+    (method !== "cash_via_captain" && method !== "bank_transfer" && method !== "upi") ||
+    typeof reference !== "string" ||
+    reference.trim().length < 4 ||
+    reference.trim().length > 100 ||
+    (entityType === "rider" &&
+      (typeof settleDeliveryEarnings !== "boolean" ||
+        typeof settleCodCash !== "boolean" ||
+        typeof settleCodEarnings !== "boolean"))
   ) {
-    return res.status(400).json({ message: "Choose a COD cash deposit and/or rider earnings payout and enter a reference" });
+    return res.status(400).json({
+      message: "Choose a valid payee, settlement method, actions, and receipt/reference",
+    });
+  }
+  if (
+    entityType === "rider" &&
+    !shouldSettleDeliveryEarnings &&
+    !shouldSettleCodCash &&
+    !shouldSettleCodEarnings
+  ) {
+    return res.status(400).json({ message: "Select at least one rider settlement action" });
   }
   if (!req.user) return res.status(401).json({ message: "Admin authentication required" });
   const adminEmail = req.user.email;
 
   const session = await mongoose.startSession();
-  let result: { cashReceivedAmount: number; riderEarningsPaidAmount: number } | null = null;
+  let settlementResult: Record<string, unknown> | null = null;
+  let eventRoom = "";
+  let eventPayload: Record<string, unknown> = {};
   try {
     await session.withTransaction(async () => {
-      const rider = await Rider.findOne({ userId: riderUserId }).session(session);
-      if (!rider) throw new Error("Rider profile not found");
+      const now = new Date();
+      const trimmedReference = reference.trim();
+      if (entityType === "merchant") {
+        const business = await Business.findById(entityId).session(session).lean();
+        if (!business) throw new QuickSettlementError(404, "Merchant business not found");
+        if (
+          (method === "bank_transfer" && !hasBankPayoutDetails(business)) ||
+          (method === "upi" && !hasUpiPayoutDetails(business))
+        ) {
+          throw new QuickSettlementError(409, "Selected payout details are missing from the merchant profile");
+        }
+        const lock = await Business.updateOne(
+          { _id: business._id },
+          { $inc: { quickSettlementVersion: 1 } },
+          { session },
+        );
+        if (lock.matchedCount !== 1) {
+          throw new QuickSettlementError(409, "Merchant balance changed; fetch it again");
+        }
+
+        const earnings = await getEligibleEarnings("merchant", entityId, session);
+        const totalSettled = await getSettledTotal("merchant", entityId, session);
+        const pendingPayout = roundMoney(Math.max(0, earnings.amount - totalSettled));
+        if (pendingPayout <= 0) {
+          throw new QuickSettlementError(409, "There is no pending merchant payout to settle");
+        }
+        const settlements = await Settlement.create([{
+          entityType,
+          entityId,
+          amount: pendingPayout,
+          reference: trimmedReference,
+          settlementMethod: method,
+          settledBy: adminEmail,
+          settledAt: now,
+        }], { session });
+        const settlement = settlements[0];
+        if (!settlement) throw new Error("Merchant settlement record was not created");
+        eventRoom = business.ownerId;
+        settlementResult = {
+          entityType,
+          entityId,
+          amount: pendingPayout,
+          totalSettled: roundMoney(totalSettled + pendingPayout),
+          pendingPayout: 0,
+          reference: trimmedReference,
+          settlementMethod: method,
+          settledAt: settlement.settledAt,
+        };
+        eventPayload = { entityType, entityId, settledAt: now.toISOString() };
+        return;
+      }
+
+      const rider = await Rider.findOne({ userId: entityId }).session(session).lean();
+      if (!rider) throw new QuickSettlementError(404, "Rider not found");
+      if (
+        shouldSettleDeliveryEarnings &&
+        ((method === "bank_transfer" && !hasBankPayoutDetails(rider)) ||
+          (method === "upi" && !hasUpiPayoutDetails(rider)))
+      ) {
+        throw new QuickSettlementError(409, "Selected payout details are missing from the rider profile");
+      }
+      const lock = await Rider.updateOne(
+        { _id: rider._id },
+        { $inc: { quickSettlementVersion: 1 } },
+        { session },
+      );
+      if (lock.matchedCount !== 1) {
+        throw new QuickSettlementError(409, "Rider balance changed; fetch it again");
+      }
+
+      let deliveryEarningsAmount = 0;
+      let riderSettledTotal = await getSettledTotal("rider", rider.userId, session);
+      if (shouldSettleDeliveryEarnings) {
+        const earnings = await getEligibleEarnings("rider", rider.userId, session);
+        deliveryEarningsAmount = roundMoney(Math.max(0, earnings.amount - riderSettledTotal));
+        if (deliveryEarningsAmount <= 0) {
+          throw new QuickSettlementError(409, "There is no pending rider delivery payout to settle");
+        }
+        await Settlement.create([{
+          entityType,
+          entityId: rider.userId,
+          amount: deliveryEarningsAmount,
+          reference: trimmedReference,
+          settlementMethod: method,
+          settledBy: adminEmail,
+          settledAt: now,
+        }], { session });
+        riderSettledTotal = roundMoney(riderSettledTotal + deliveryEarningsAmount);
+      }
+
       const cashHeld = roundMoney(rider.cashHeld ?? 0);
       const codEarningsDue = roundMoney(rider.codEarningsDue ?? 0);
-      const cashReceivedAmount = cashReceived ? cashHeld : 0;
-      const riderEarningsPaidAmount = riderEarningsPaid ? codEarningsDue : 0;
-      if ((cashReceived && cashHeld <= 0) || (riderEarningsPaid && codEarningsDue <= 0)) {
-        throw new Error("The selected rider balance is already clear");
+      if (shouldSettleCodCash && cashHeld <= 0) {
+        throw new QuickSettlementError(409, "There is no COD cash balance to settle");
       }
-      const update: Record<string, unknown> = {};
-      if (cashReceived) {
-        update.cashHeld = 0;
-        update.cashFrozen = false;
-        update.isAvailble = false;
+      if (shouldSettleCodEarnings && codEarningsDue <= 0) {
+        throw new QuickSettlementError(409, "There are no COD rider earnings to settle");
       }
-      if (riderEarningsPaid) update.codEarningsDue = 0;
-      const updatedRider = await Rider.findOneAndUpdate(
-        { userId: riderUserId, cashHeld, codEarningsDue },
-        { $set: update },
-        { new: true, session },
-      );
-      if (!updatedRider) throw new Error("Rider balance changed; refresh and try again");
 
-      await CodRemittance.create([{
-        riderUserId,
-        cashReceivedAmount,
-        riderEarningsPaidAmount,
-        reference: reference.trim(),
-        recordedBy: adminEmail,
-        recordedAt: new Date(),
-      }], { session });
-      const now = new Date();
-      if (cashReceived) {
-        await Order.updateMany(
-          { riderUserId, paymentMethod: "cod", paymentStatus: "paid", status: "delivered", codCashRemittedAt: null },
-          { $set: { codCashRemittedAt: now, codCashRemittanceReference: reference.trim() } },
-          { session },
-        );
+      const riderUpdate: Record<string, unknown> = {};
+      if (shouldSettleCodCash) {
+        riderUpdate.cashHeld = 0;
+        riderUpdate.cashFrozen = false;
+        riderUpdate.isAvailble = false;
       }
-      if (riderEarningsPaid) {
-        await Order.updateMany(
-          { riderUserId, paymentMethod: "cod", paymentStatus: "paid", status: "delivered", codRiderEarningPaidAt: null },
-          { $set: { codRiderEarningPaidAt: now } },
-          { session },
-        );
+      if (shouldSettleCodEarnings) riderUpdate.codEarningsDue = 0;
+      if (Object.keys(riderUpdate).length > 0) {
+        await Rider.updateOne({ _id: rider._id }, { $set: riderUpdate }, { session });
       }
-      result = { cashReceivedAmount, riderEarningsPaidAmount };
+
+      if (shouldSettleCodCash || shouldSettleCodEarnings) {
+        await CodRemittance.create([{
+          riderUserId: rider.userId,
+          cashReceivedAmount: shouldSettleCodCash ? cashHeld : 0,
+          riderEarningsPaidAmount: shouldSettleCodEarnings ? codEarningsDue : 0,
+          reference: trimmedReference,
+          recordedBy: adminEmail,
+          recordedAt: now,
+        }], { session });
+        if (shouldSettleCodCash) {
+          await Order.updateMany(
+            {
+              riderUserId: rider.userId,
+              paymentMethod: "cod",
+              paymentStatus: "paid",
+              status: "delivered",
+              codCashRemittedAt: null,
+            },
+            { $set: { codCashRemittedAt: now, codCashRemittanceReference: trimmedReference } },
+            { session },
+          );
+        }
+        if (shouldSettleCodEarnings) {
+          await Order.updateMany(
+            {
+              riderUserId: rider.userId,
+              paymentMethod: "cod",
+              paymentStatus: "paid",
+              status: "delivered",
+              codRiderEarningPaidAt: null,
+            },
+            { $set: { codRiderEarningPaidAt: now } },
+            { session },
+          );
+        }
+      }
+
+      eventRoom = rider.userId;
+      settlementResult = {
+        entityType,
+        entityId: rider.userId,
+        deliveryEarningsAmount,
+        totalSettled: riderSettledTotal,
+        pendingPayout: shouldSettleDeliveryEarnings ? 0 : undefined,
+        cashReceivedAmount: shouldSettleCodCash ? cashHeld : 0,
+        riderCodEarningsPaidAmount: shouldSettleCodEarnings ? codEarningsDue : 0,
+        cashHeld: shouldSettleCodCash ? 0 : cashHeld,
+        codEarningsDue: shouldSettleCodEarnings ? 0 : codEarningsDue,
+        cashFrozen: shouldSettleCodCash ? false : Boolean(rider.cashFrozen),
+        reference: trimmedReference,
+        settlementMethod: method,
+        settledAt: now,
+      };
+      eventPayload = { entityType, entityId: rider.userId, settledAt: now.toISOString() };
     });
   } catch (error: unknown) {
-    if (error instanceof Error && ["Rider profile not found", "The selected rider balance is already clear", "Rider balance changed; refresh and try again"].includes(error.message)) {
-      return res.status(error.message === "Rider profile not found" ? 404 : 409).json({ message: error.message });
+    if (error instanceof QuickSettlementError) {
+      return res.status(error.statusCode).json({ message: error.message });
     }
     if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
-      return res.status(409).json({ message: "This COD remittance reference has already been recorded" });
+      return res.status(409).json({ message: "This COD receipt reference has already been recorded" });
     }
     throw error;
   } finally {
     await session.endSession();
   }
-  return res.json({ message: "COD remittance recorded", remittance: result });
-});
 
-export const recordSettlement = TryCatch(async (req: AdminRequest, res: Response) => {
-  const { entityType, entityId, periodStart, reference } = req.body as {
-    entityType?: unknown;
-    entityId?: unknown;
-    periodStart?: unknown;
-    reference?: unknown;
-  };
-  if (
-    (entityType !== "merchant" && entityType !== "rider") ||
-    typeof entityId !== "string" ||
-    !mongoose.isValidObjectId(entityId) ||
-    typeof periodStart !== "string" ||
-    typeof reference !== "string" ||
-    reference.trim().length < 4 ||
-    reference.trim().length > 100
-  ) {
-    return res.status(400).json({
-      message: "A valid payee, earning window, and transfer reference are required",
-    });
+  if (!settlementResult) {
+    throw new Error("Quick settlement transaction completed without a result");
   }
-
-  const start = new Date(periodStart);
-  if (!Number.isFinite(start.getTime()) || !isValidWindowStart(start)) {
-    return res.status(400).json({ message: "Choose a valid 10:40 PM India-time earning window" });
-  }
-  const { end } = getWindowFromStart(start);
-  if (end.getTime() > Date.now()) {
-    return res.status(409).json({ message: "This earning window has not closed yet" });
-  }
-
-  const existing = await Settlement.findOne({
-    entityType,
-    entityId,
-    periodStart: start,
-    periodEnd: end,
-  }).lean();
-  if (existing) {
-    return res.status(409).json({ message: "This earning has already been settled" });
-  }
-
-  let amount = 0;
-  let payoutProfile: { accountNumber?: string; ifscCode?: string; upiId?: string; upiQrCode?: string } | null = null;
-  if (entityType === "merchant") {
-    const business = await Business.findById(entityId).lean();
-    if (!business) return res.status(404).json({ message: "Merchant business not found" });
-    payoutProfile = business;
-    const [summary] = await Order.aggregate<{ grossSales: number }>([
-      {
-        $match: {
-          businessId: entityId,
-          paymentStatus: "paid",
-          status: "delivered",
-          deliveredAt: { $gte: start, $lt: end },
-        },
-      },
-      { $group: { _id: null, grossSales: { $sum: "$subtotal" } } },
-    ]);
-    const grossSales = roundMoney(summary?.grossSales ?? 0);
-    amount = roundMoney(grossSales - roundMoney(grossSales * MERCHANT_COMMISSION_RATE));
-  } else {
-    const rider = await Rider.findOne({ userId: entityId }).lean();
-    if (!rider) return res.status(404).json({ message: "Rider profile not found" });
-    payoutProfile = rider;
-    const [summary] = await Order.aggregate<{ earnings: number }>([
-      {
-        $match: {
-          riderUserId: entityId,
-          paymentMethod: { $ne: "cod" },
-          paymentStatus: "paid",
-          status: "delivered",
-          deliveredAt: { $gte: start, $lt: end },
-        },
-      },
-      { $group: { _id: null, earnings: { $sum: "$deliveryFee" } } },
-    ]);
-    amount = roundMoney(summary?.earnings ?? 0);
-  }
-
-  if (!payoutProfile || !hasPayoutDetails(payoutProfile)) {
-    return res.status(409).json({ message: "Payee payout details are missing" });
-  }
-  if (amount <= 0) {
-    return res.status(409).json({ message: "There are no eligible earnings to settle" });
-  }
-  if (!req.user) {
-    return res.status(401).json({ message: "Admin authentication required" });
-  }
-
-  try {
-    const settlement = await Settlement.create({
-      entityType,
-      entityId,
-      periodStart: start,
-      periodEnd: end,
-      amount,
-      reference: reference.trim(),
-      settledBy: req.user.email,
-      settledAt: new Date(),
-    });
-    return res.status(201).json({
-      message: "Settlement recorded",
-      settlement: {
-        entityType: settlement.entityType,
-        entityId: settlement.entityId,
-        amount: settlement.amount,
-        reference: settlement.reference,
-        settledAt: settlement.settledAt,
-      },
-    });
-  } catch (error: unknown) {
-    if (typeof error === "object" && error !== null && "code" in error && error.code === 11000) {
-      return res.status(409).json({ message: "This earning has already been settled" });
-    }
-    throw error;
-  }
+  const realtimeUpdated = await emitSettlementUpdate(eventRoom, eventPayload);
+  return res.status(201).json({
+    message: "Quick settlement recorded",
+    settlement: settlementResult,
+    realtimeUpdated,
+  });
 });

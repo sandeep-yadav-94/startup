@@ -107,51 +107,50 @@ interface DashboardResponse {
   }>;
 }
 
-interface SettlementPayee {
-  id: string;
+type SettlementEntityType = "merchant" | "rider";
+type SettlementMethod = "cash_via_captain" | "bank_transfer" | "upi";
+
+interface QuickSettlementBase {
+  entityType: SettlementEntityType;
+  entityId: string;
   name: string;
-  owner?: string;
-  phoneNumber?: string | null;
-  orderCount?: number;
-  deliveryCount?: number;
-  grossSales?: number;
-  platformCommission?: number;
-  earnings: number;
-  settled: boolean;
-  settledAt: string | null;
-  reference: string | null;
-  payoutDetailsAvailable: boolean;
+  totalSettled: number;
+  pendingPayout: number;
   accountNumber: string | null;
   ifscCode: string | null;
   upiId: string | null;
   upiQrCode: string | null;
 }
 
-interface CodRiderAccount {
-  riderUserId: string;
-  name: string;
+interface MerchantSettlementPayee extends QuickSettlementBase {
+  entityType: "merchant";
+  owner: string;
+  orderCount: number;
+  grossSales: number;
+}
+
+interface RiderSettlementPayee extends QuickSettlementBase {
+  entityType: "rider";
+  profileId: string;
+  userId: string;
   phoneNumber: string;
+  deliveryCount: number;
+  earnings: number;
   cashHeld: number;
   codEarningsDue: number;
   cashFrozen: boolean;
 }
 
-interface SettlementOverview {
-  window: { start: string; end: string };
-  windows: Array<{ start: string; end: string; closed: boolean }>;
-  canSettle: boolean;
-  summary: {
-    orderCount: number;
-    grossSales: number;
-    deliveryFees: number;
-    merchantCommission: number;
-    customerPlatformFees: number;
-    platformEarnings: number;
-    pendingRiderSettlements: number;
-    pendingMerchantSettlements: number;
-  };
-  merchants: SettlementPayee[];
-  riders: SettlementPayee[];
+type QuickSettlementPayee = MerchantSettlementPayee | RiderSettlementPayee;
+
+interface QuickSettlementSubmission {
+  entityType: SettlementEntityType;
+  entityId: string;
+  settlementMethod: SettlementMethod;
+  reference: string;
+  settleDeliveryEarnings: boolean;
+  settleCodCash: boolean;
+  settleCodEarnings: boolean;
 }
 
 interface AdminOrderDetails {
@@ -273,15 +272,6 @@ const formatSettlementMoney = (amount: number) =>
     maximumFractionDigits: 2,
   }).format(amount);
 
-const formatSettlementWindow = (start: string, end: string) => {
-  const formatter = new Intl.DateTimeFormat("en-IN", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "Asia/Kolkata",
-  });
-  return `${formatter.format(new Date(start))} – ${formatter.format(new Date(end))} IST`;
-};
-
 const maskNumber = (value: string | null | undefined) =>
   typeof value !== "string" || value.length === 0
     ? "Not provided"
@@ -305,15 +295,10 @@ const AdminDashboard = () => {
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null);
   const [dashboardLoading, setDashboardLoading] = useState(true);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
-  const [settlementStart, setSettlementStart] = useState("");
-  const [settlementOverview, setSettlementOverview] = useState<SettlementOverview | null>(null);
-  const [settlementLoading, setSettlementLoading] = useState(true);
-  const [settlementError, setSettlementError] = useState<string | null>(null);
-  const [settlementAction, setSettlementAction] = useState<string | null>(null);
-  const [codRiders, setCodRiders] = useState<CodRiderAccount[]>([]);
-  const [codLoading, setCodLoading] = useState(true);
-  const [codError, setCodError] = useState<string | null>(null);
-  const [codAction, setCodAction] = useState<string | null>(null);
+  const [quickPayee, setQuickPayee] = useState<QuickSettlementPayee | null>(null);
+  const [quickLookupLoading, setQuickLookupLoading] = useState(false);
+  const [quickLookupError, setQuickLookupError] = useState<string | null>(null);
+  const [quickSettlementAction, setQuickSettlementAction] = useState(false);
 
   const fetchDashboard = useCallback(async (days: number) => {
     setDashboardLoading(true);
@@ -355,27 +340,6 @@ const AdminDashboard = () => {
     }
   }, []);
 
-  const fetchSettlements = useCallback(async (start = "") => {
-    setSettlementLoading(true);
-    setSettlementError(null);
-    try {
-      const { data: response } = await axios.get<SettlementOverview>(
-        `${adminService}/api/admin/settlements`,
-        {
-          params: start ? { start } : {},
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        },
-      );
-      setSettlementOverview(response);
-      if (!start) setSettlementStart(response.window.start);
-    } catch (error: unknown) {
-      console.error("Failed to load settlement overview:", error);
-      setSettlementError(getErrorMessage(error));
-    } finally {
-      setSettlementLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     void Promise.resolve().then(() => fetchReviews(tab));
   }, [fetchReviews, tab]);
@@ -384,81 +348,51 @@ const AdminDashboard = () => {
     void Promise.resolve().then(() => fetchDashboard(rangeDays));
   }, [fetchDashboard, rangeDays]);
 
-  useEffect(() => {
-    void Promise.resolve().then(() => fetchSettlements(settlementStart));
-  }, [fetchSettlements, settlementStart]);
-
-  const fetchCodRemittances = useCallback(async () => {
-    setCodLoading(true);
-    setCodError(null);
+  const fetchQuickPayee = useCallback(async (entityType: SettlementEntityType, id: string) => {
+    setQuickLookupLoading(true);
+    setQuickLookupError(null);
     try {
-      const { data } = await axios.get<{ riders: CodRiderAccount[] }>(
-        `${adminService}/api/admin/cod-remittances`,
-        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
+      const { data: response } = await axios.get<{ payee: QuickSettlementPayee }>(
+        `${adminService}/api/admin/settlements/lookup`,
+        {
+          params: { entityType, id },
+          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
+        },
       );
-      setCodRiders(data.riders);
+      setQuickPayee(response.payee);
+      return response.payee;
     } catch (error: unknown) {
-      setCodError(getErrorMessage(error));
+      console.error("Failed to fetch the live settlement balance:", error);
+      setQuickPayee(null);
+      setQuickLookupError(getErrorMessage(error));
+      return null;
     } finally {
-      setCodLoading(false);
+      setQuickLookupLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void Promise.resolve().then(fetchCodRemittances);
-  }, [fetchCodRemittances]);
-
-  const recordCodRemittance = async (
-    rider: CodRiderAccount,
-    cashReceived: boolean,
-    riderEarningsPaid: boolean,
-    reference: string,
-  ) => {
-    setCodAction(rider.riderUserId);
+  const settleQuickPayee = async (submission: QuickSettlementSubmission): Promise<boolean> => {
+    setQuickSettlementAction(true);
     try {
-      await axios.post(
-        `${adminService}/api/admin/cod-remittances`,
-        { riderUserId: rider.riderUserId, cashReceived, riderEarningsPaid, reference },
+      const { data: response } = await axios.post<{ realtimeUpdated: boolean }>(
+        `${adminService}/api/admin/settlements/quick`,
+        submission,
         { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
       );
-      toast.success("COD cash and rider payout record saved.");
-      await fetchCodRemittances();
-      await fetchSettlements(settlementStart);
+      toast.success("Settlement recorded.");
+      if (!response.realtimeUpdated) {
+        toast("Dashboard will refresh automatically; live notification was unavailable.");
+      }
+      await fetchQuickPayee(submission.entityType, submission.entityId);
+      return true;
     } catch (error: unknown) {
       toast.error(getErrorMessage(error));
+      if (axios.isAxiosError(error) && error.response?.status === 409) {
+        await fetchQuickPayee(submission.entityType, submission.entityId);
+      }
+      return false;
     } finally {
-      setCodAction(null);
-    }
-  };
-
-  const settlePayee = async (
-    payee: SettlementPayee,
-    entityType: "merchant" | "rider",
-    reference: string,
-  ) => {
-    if (!settlementOverview || !settlementOverview.canSettle) {
-      toast.error("This earning window has not closed yet.");
-      return;
-    }
-    const key = `${entityType}:${payee.id}`;
-    setSettlementAction(key);
-    try {
-      await axios.post(
-        `${adminService}/api/admin/settlements`,
-        {
-          entityType,
-          entityId: payee.id,
-          periodStart: settlementOverview.window.start,
-          reference,
-        },
-        { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } },
-      );
-      toast.success(`${payee.name} settlement recorded.`);
-      await fetchSettlements(settlementOverview.window.start);
-    } catch (error: unknown) {
-      toast.error(getErrorMessage(error));
-    } finally {
-      setSettlementAction(null);
+      setQuickSettlementAction(false);
     }
   };
 
@@ -588,24 +522,13 @@ const AdminDashboard = () => {
           />
         ) : null}
 
-        <SettlementConsole
-          data={settlementOverview}
-          selectedStart={settlementStart}
-          loading={settlementLoading}
-          error={settlementError}
-          actionKey={settlementAction}
-          onWindowChange={setSettlementStart}
-          onRefresh={() => void fetchSettlements(settlementStart)}
-          onSettle={settlePayee}
-        />
-
-        <CodRemittanceConsole
-          riders={codRiders}
-          loading={codLoading}
-          error={codError}
-          actionId={codAction}
-          onRefresh={() => void fetchCodRemittances()}
-          onRecord={recordCodRemittance}
+        <QuickSettlementConsole
+          payee={quickPayee}
+          lookupLoading={quickLookupLoading}
+          lookupError={quickLookupError}
+          settling={quickSettlementAction}
+          onLookup={fetchQuickPayee}
+          onSettle={settleQuickPayee}
         />
 
         <OrderLookup />
@@ -692,6 +615,7 @@ const AdminDashboard = () => {
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <h4 className="text-lg font-semibold text-[#302A24]">{business.name}</h4>
+                            <p className="mt-1 text-xs text-[#8B8177]">Business ID · <span className="font-mono">{business.id}</span></p>
                             <p className="mt-1 text-sm text-[#746C63]">{business.description || "No description provided"}</p>
                           </div>
                           <StatusBadge verified={business.isVerified} />
@@ -735,6 +659,7 @@ const AdminDashboard = () => {
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div>
                               <h4 className="text-lg font-semibold text-[#302A24]">{rider.user?.name || "Rider applicant"}</h4>
+                              <p className="mt-1 text-xs text-[#8B8177]">Rider profile ID · <span className="font-mono">{rider.id}</span></p>
                               <p className="mt-1 text-sm text-[#746C63]">{rider.user?.email || "Account email unavailable"}</p>
                             </div>
                             <StatusBadge verified={rider.isVerified} />
@@ -782,304 +707,319 @@ const AdminDashboard = () => {
   );
 };
 
-const CodRemittanceConsole = ({
-  riders,
-  loading,
-  error,
-  actionId,
-  onRefresh,
-  onRecord,
-}: {
-  riders: CodRiderAccount[];
-  loading: boolean;
-  error: string | null;
-  actionId: string | null;
-  onRefresh: () => void;
-  onRecord: (rider: CodRiderAccount, cashReceived: boolean, riderEarningsPaid: boolean, reference: string) => Promise<void>;
-}) => (
-  <section className="space-y-4 rounded-3xl border border-[#E8E2D9] bg-white p-5 shadow-sm sm:p-7">
-    <div className="flex items-start justify-between gap-3">
-      <div>
-        <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#AF6028]">Cash on delivery · office ledger</p>
-        <h3 className="mt-1 text-2xl font-semibold text-[#302A24]">Rider cash remittances</h3>
-        <p className="mt-1 text-sm text-[#746C63]">Record the cash actually received from the rider and separately confirm any COD delivery earnings paid out to them.</p>
-      </div>
-      <button type="button" onClick={onRefresh} disabled={loading} className="min-h-10 rounded-xl border border-[#E2DDD5] px-3 text-sm disabled:opacity-60">Refresh</button>
-    </div>
-    {error ? <p role="alert" className="rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
-    {loading ? <p className="text-sm text-[#746C63]">Loading rider cash balances…</p> : riders.length === 0 ? <p className="rounded-xl bg-[#F8F6F2] p-4 text-sm text-[#746C63]">No riders currently have COD cash or earnings outstanding.</p> : (
-      <div className="grid gap-3 lg:grid-cols-2">
-        {riders.map((rider) => (
-          <CodRemittanceCard key={rider.riderUserId} rider={rider} loading={actionId === rider.riderUserId} onRecord={onRecord} />
-        ))}
-      </div>
-    )}
-  </section>
-);
-
-const CodRemittanceCard = ({
-  rider,
-  loading,
-  onRecord,
-}: {
-  rider: CodRiderAccount;
-  loading: boolean;
-  onRecord: (rider: CodRiderAccount, cashReceived: boolean, riderEarningsPaid: boolean, reference: string) => Promise<void>;
-}) => {
-  const [cashReceived, setCashReceived] = useState(false);
-  const [riderEarningsPaid, setRiderEarningsPaid] = useState(false);
-  const [reference, setReference] = useState("");
-  const canSubmit = (cashReceived && rider.cashHeld > 0) || (riderEarningsPaid && rider.codEarningsDue > 0);
-
-  return (
-    <form className="space-y-3 rounded-2xl border border-[#E8E2D9] p-4" onSubmit={(event) => {
-      event.preventDefault();
-      if (!canSubmit || reference.trim().length < 4) return;
-      if (!window.confirm(`Confirm the office received ${formatSettlementMoney(cashReceived ? rider.cashHeld : 0)} cash and paid ${formatSettlementMoney(riderEarningsPaid ? rider.codEarningsDue : 0)} to ${rider.name}?`)) return;
-      void onRecord(rider, cashReceived, riderEarningsPaid, reference.trim());
-    }}>
-      <div className="flex items-start justify-between gap-3">
-        <div><h4 className="font-semibold text-[#302A24]">{rider.name}</h4><p className="text-xs text-[#8B8177]">{rider.phoneNumber}</p></div>
-        {rider.cashFrozen && <span className="rounded-full bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700">ID frozen</span>}
-      </div>
-      <div className="grid grid-cols-2 gap-3 text-sm">
-        <div className="rounded-xl bg-[#F8F6F2] p-3"><p className="text-xs text-[#8B8177]">Cash rider owes office</p><p className="mt-1 font-semibold">{formatSettlementMoney(rider.cashHeld)}</p></div>
-        <div className="rounded-xl bg-[#F8F6F2] p-3"><p className="text-xs text-[#8B8177]">COD rider earnings due</p><p className="mt-1 font-semibold">{formatSettlementMoney(rider.codEarningsDue)}</p></div>
-      </div>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cashReceived} disabled={rider.cashHeld <= 0} onChange={(event) => setCashReceived(event.target.checked)} /> Office received the COD cash</label>
-      <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={riderEarningsPaid} disabled={rider.codEarningsDue <= 0} onChange={(event) => setRiderEarningsPaid(event.target.checked)} /> Rider was paid these COD earnings in cash</label>
-      <input value={reference} onChange={(event) => setReference(event.target.value)} minLength={4} maxLength={100} required placeholder="Receipt / payout reference" className="min-h-10 w-full rounded-lg border border-[#E2DDD5] px-3 text-sm" />
-      <button type="submit" disabled={loading || !canSubmit || reference.trim().length < 4} className="min-h-10 w-full rounded-lg bg-[#557A69] px-3 text-sm font-bold text-white disabled:opacity-50">{loading ? "Recording…" : "Record checked actions"}</button>
-    </form>
-  );
-};
-
-const SettlementConsole = ({
-  data,
-  selectedStart,
-  loading,
-  error,
-  actionKey,
-  onWindowChange,
-  onRefresh,
+const QuickSettlementConsole = ({
+  payee,
+  lookupLoading,
+  lookupError,
+  settling,
+  onLookup,
   onSettle,
 }: {
-  data: SettlementOverview | null;
-  selectedStart: string;
-  loading: boolean;
-  error: string | null;
-  actionKey: string | null;
-  onWindowChange: (start: string) => void;
-  onRefresh: () => void;
-  onSettle: (payee: SettlementPayee, entityType: "merchant" | "rider", reference: string) => Promise<void>;
-}) => (
-  <section className="space-y-5 rounded-3xl border border-[#E8E2D9] bg-white p-5 shadow-[0_20px_65px_-48px_rgba(48,42,36,0.5)] sm:p-7">
-    <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
+  payee: QuickSettlementPayee | null;
+  lookupLoading: boolean;
+  lookupError: string | null;
+  settling: boolean;
+  onLookup: (entityType: SettlementEntityType, id: string) => Promise<QuickSettlementPayee | null>;
+  onSettle: (submission: QuickSettlementSubmission) => Promise<boolean>;
+}) => {
+  const [entityType, setEntityType] = useState<SettlementEntityType>("merchant");
+  const [identifier, setIdentifier] = useState("");
+  const [loadedKey, setLoadedKey] = useState("");
+  const [settlementMethod, setSettlementMethod] = useState<SettlementMethod>("cash_via_captain");
+  const [reference, setReference] = useState("");
+  const [settleDeliveryEarnings, setSettleDeliveryEarnings] = useState(false);
+  const [settleCodCash, setSettleCodCash] = useState(false);
+  const [settleCodEarnings, setSettleCodEarnings] = useState(false);
+
+  const lookupKey = `${entityType}:${identifier.trim()}`;
+  const selectedPayee = payee && loadedKey === lookupKey ? payee : null;
+  const referenceIsValid = reference.trim().length >= 4 && reference.trim().length <= 100;
+  const hasRiderAction = settleDeliveryEarnings || settleCodCash || settleCodEarnings;
+  const needsPayoutDetails = selectedPayee?.entityType === "merchant" || settleDeliveryEarnings;
+  const payoutMethodAvailable = !needsPayoutDetails || settlementMethod === "cash_via_captain"
+    || (settlementMethod === "bank_transfer" && Boolean(selectedPayee?.accountNumber && selectedPayee.ifscCode))
+    || (settlementMethod === "upi" && Boolean(selectedPayee?.upiId || selectedPayee?.upiQrCode));
+  const canConfirm = selectedPayee?.entityType === "merchant"
+    ? selectedPayee.pendingPayout > 0 && payoutMethodAvailable
+    : selectedPayee?.entityType === "rider"
+      && hasRiderAction
+      && payoutMethodAvailable
+      && (!settleDeliveryEarnings || selectedPayee.pendingPayout > 0)
+      && (!settleCodCash || selectedPayee.cashHeld > 0)
+      && (!settleCodEarnings || selectedPayee.codEarningsDue > 0);
+
+  const fetchPayee = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const id = identifier.trim();
+    if (!id) {
+      setLoadedKey("");
+      return;
+    }
+    setLoadedKey("");
+    setReference("");
+    setSettleDeliveryEarnings(false);
+    setSettleCodCash(false);
+    setSettleCodEarnings(false);
+    const result = await onLookup(entityType, id);
+    if (result) setLoadedKey(`${entityType}:${id}`);
+  };
+
+  const confirmSettlement = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!selectedPayee || !canConfirm || !referenceIsValid) return;
+
+    const submission: QuickSettlementSubmission = {
+      entityType: selectedPayee.entityType,
+      entityId: selectedPayee.entityId,
+      settlementMethod,
+      reference: reference.trim(),
+      settleDeliveryEarnings: selectedPayee.entityType === "rider" && settleDeliveryEarnings,
+      settleCodCash: selectedPayee.entityType === "rider" && settleCodCash,
+      settleCodEarnings: selectedPayee.entityType === "rider" && settleCodEarnings,
+    };
+    const actionSummary = selectedPayee.entityType === "merchant"
+      ? `Confirm that ${formatSettlementMoney(selectedPayee.pendingPayout)} was paid to ${selectedPayee.name} via ${settlementMethod.replaceAll("_", " ")}.`
+      : [
+          `Confirm the selected settlements for ${selectedPayee.name}:`,
+          settleDeliveryEarnings ? `non-COD delivery payout ${formatSettlementMoney(selectedPayee.pendingPayout)}` : "",
+          settleCodCash ? `COD cash received ${formatSettlementMoney(selectedPayee.cashHeld)}` : "",
+          settleCodEarnings ? `COD rider earnings paid ${formatSettlementMoney(selectedPayee.codEarningsDue)}` : "",
+        ].filter(Boolean).join("\n");
+    if (!window.confirm(actionSummary)) return;
+
+    if (await onSettle(submission)) {
+      setReference("");
+      setSettleDeliveryEarnings(false);
+      setSettleCodCash(false);
+      setSettleCodEarnings(false);
+    }
+  };
+
+  return (
+    <section className="space-y-5 rounded-3xl border border-[#E8E2D9] bg-white p-5 shadow-[0_20px_65px_-48px_rgba(48,42,36,0.5)] sm:p-7">
       <div>
-        <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#AF6028]">Daily accounts · manual payout</p>
+        <p className="text-xs font-bold uppercase tracking-[0.16em] text-[#AF6028]">Captain rounds · live balance</p>
         <h3 className="mt-1 text-2xl font-semibold text-[#302A24]" style={{ fontFamily: "'Fraunces', Georgia, serif" }}>
-          Earnings & settlements
+          Quick Lookup Round Settlement
         </h3>
         <p className="mt-1 max-w-2xl text-sm leading-6 text-[#746C63]">
-          Only paid and delivered orders count. Business day runs 10:40 PM to 10:40 PM Asia/Kolkata. Transfer funds outside ProneX first, then enter the UTR/reference to record settlement.
+          Fetch a merchant by Business ID or a rider by profile/User ID. Settle whenever a Captain round is completed; no daily cutoff applies.
         </p>
       </div>
-      <div className="flex flex-wrap gap-2">
-        <label className="sr-only" htmlFor="settlement-window">Earning window</label>
+
+      <form onSubmit={(event) => void fetchPayee(event)} className="flex flex-col gap-2 sm:flex-row">
+        <label htmlFor="quick-settlement-type" className="sr-only">Payee type</label>
         <select
-          id="settlement-window"
-          value={selectedStart}
-          onChange={(event) => onWindowChange(event.target.value)}
-          disabled={!data || loading}
-          className="min-h-10 rounded-xl border border-[#E2DDD5] bg-white px-3 text-sm text-[#403931] disabled:opacity-60"
-        >
-          {(data?.windows ?? []).map((window) => (
-            <option key={window.start} value={window.start}>
-              {formatSettlementWindow(window.start, window.end)}{window.closed ? "" : " · in progress"}
-            </option>
-          ))}
-        </select>
-        <button
-          type="button"
-          onClick={onRefresh}
-          disabled={loading}
-          className="inline-flex min-h-10 items-center gap-2 rounded-xl border border-[#E2DDD5] px-3 text-sm font-semibold text-[#403931] disabled:opacity-60"
-        >
-          <FiRefreshCw className={loading ? "animate-spin" : ""} /> Refresh
-        </button>
-      </div>
-    </div>
-
-    {error ? (
-      <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
-        <p>{error}</p>
-        <button type="button" onClick={onRefresh} className="mt-2 font-semibold underline">Try again</button>
-      </div>
-    ) : !data ? (
-      <div className="h-32 animate-pulse rounded-2xl bg-[#F4F2EE]" />
-    ) : (
-      <>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <MetricCard label="Platform earning" value={formatSettlementMoney(data.summary.platformEarnings)} detail={`2% merchant commission + ${formatSettlementMoney(data.summary.customerPlatformFees)} customer fees`} icon={<FiDollarSign />} accent="orange" />
-          <MetricCard label="Rider delivery earnings" value={formatSettlementMoney(data.summary.deliveryFees)} detail="Delivery fees on paid, delivered orders" icon={<FiTruck />} accent="green" />
-          <MetricCard label="Merchant net earnings" value={formatSettlementMoney(data.summary.grossSales - data.summary.merchantCommission)} detail={`Sales ${formatSettlementMoney(data.summary.grossSales)} less 2% commission`} icon={<FiShoppingBag />} accent="blue" />
-          <MetricCard label="Delivered orders" value={data.summary.orderCount.toLocaleString("en-IN")} detail={`Window: ${formatSettlementWindow(data.window.start, data.window.end)}`} icon={<FiCheckCircle />} accent="blue" />
-        </div>
-
-        {!data.canSettle && (
-          <p className="rounded-xl border border-[#F0E4D2] bg-[#FBF8F3] px-4 py-3 text-sm text-[#79654D]">
-            This earning window is still in progress. Settlement actions unlock after 10:40 PM IST.
-          </p>
-        )}
-
-        <div className="grid gap-5 xl:grid-cols-2">
-          <SettlementPayeeList
-            title="Rider settlements"
-            description={`Pending total: ${formatSettlementMoney(data.summary.pendingRiderSettlements)}`}
-            entityType="rider"
-            payees={data.riders}
-            canSettle={data.canSettle}
-            actionKey={actionKey}
-            onSettle={onSettle}
-          />
-          <SettlementPayeeList
-            title="Merchant settlements"
-            description={`Pending total: ${formatSettlementMoney(data.summary.pendingMerchantSettlements)}`}
-            entityType="merchant"
-            payees={data.merchants}
-            canSettle={data.canSettle}
-            actionKey={actionKey}
-            onSettle={onSettle}
-          />
-        </div>
-      </>
-    )}
-  </section>
-);
-
-const SettlementPayeeList = ({
-  title,
-  description,
-  entityType,
-  payees,
-  canSettle,
-  actionKey,
-  onSettle,
-}: {
-  title: string;
-  description: string;
-  entityType: "merchant" | "rider";
-  payees: SettlementPayee[];
-  canSettle: boolean;
-  actionKey: string | null;
-  onSettle: (payee: SettlementPayee, entityType: "merchant" | "rider", reference: string) => Promise<void>;
-}) => (
-  <section className="overflow-hidden rounded-2xl border border-[#E8E2D9]">
-    <div className="border-b border-[#EEEAE4] bg-[#FBF8F3] px-4 py-3">
-      <h4 className="font-semibold text-[#302A24]">{title}</h4>
-      <p className="mt-0.5 text-xs text-[#8B8177]">{description}</p>
-    </div>
-    {payees.length === 0 ? (
-      <p className="p-5 text-sm text-[#8B8177]">No eligible earnings in this window.</p>
-    ) : (
-      <div className="divide-y divide-[#EEEAE4]">
-        {payees.map((payee) => (
-          <SettlementPayeeCard
-            key={`${entityType}:${payee.id}`}
-            payee={payee}
-            entityType={entityType}
-            canSettle={canSettle}
-            loading={actionKey === `${entityType}:${payee.id}`}
-            onSettle={onSettle}
-          />
-        ))}
-      </div>
-    )}
-  </section>
-);
-
-const SettlementPayeeCard = ({
-  payee,
-  entityType,
-  canSettle,
-  loading,
-  onSettle,
-}: {
-  payee: SettlementPayee;
-  entityType: "merchant" | "rider";
-  canSettle: boolean;
-  loading: boolean;
-  onSettle: (payee: SettlementPayee, entityType: "merchant" | "rider", reference: string) => Promise<void>;
-}) => {
-  const [reference, setReference] = useState("");
-
-  return (
-    <article className="p-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h5 className="font-semibold text-[#302A24]">{payee.name}</h5>
-          {payee.owner && <p className="mt-0.5 text-xs text-[#8B8177]">Owner: {payee.owner}</p>}
-          {payee.phoneNumber && <p className="mt-0.5 text-xs text-[#8B8177]">Phone: {payee.phoneNumber}</p>}
-          <p className="mt-1 text-xs text-[#8B8177]">
-            {entityType === "rider"
-              ? `${payee.deliveryCount ?? 0} completed delivery(s)`
-              : `${payee.orderCount ?? 0} completed order(s) · sales ${formatSettlementMoney(payee.grossSales ?? 0)} · commission ${formatSettlementMoney(payee.platformCommission ?? 0)}`}
-          </p>
-        </div>
-        <p className="text-lg font-semibold text-[#302A24]">{formatSettlementMoney(payee.earnings)}</p>
-      </div>
-
-      <div className="mt-3 rounded-xl bg-[#F8F6F2] p-3 text-xs text-[#62594F]">
-        {payee.accountNumber && payee.ifscCode && (
-          <p><span className="font-semibold">Bank:</span> {payee.accountNumber} · IFSC {payee.ifscCode}</p>
-        )}
-        {payee.upiId && <p className="mt-1"><span className="font-semibold">UPI:</span> {payee.upiId}</p>}
-        {payee.upiQrCode && (
-          <a href={payee.upiQrCode} target="_blank" rel="noreferrer" className="mt-2 inline-flex items-center gap-2 font-semibold text-[#AF6028] underline">
-            View UPI QR code <FiExternalLink />
-          </a>
-        )}
-        {!payee.payoutDetailsAvailable && <p className="text-red-700">Payout details are missing; settlement is unavailable.</p>}
-      </div>
-
-      {payee.settled ? (
-        <p className="mt-3 rounded-lg bg-[#ECF4EE] px-3 py-2 text-xs font-semibold text-[#365343]">
-          Settled · reference {payee.reference || "recorded"}{payee.settledAt ? ` · ${new Date(payee.settledAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST` : ""}
-        </p>
-      ) : (
-        <form
-          className="mt-3 flex flex-col gap-2 sm:flex-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (!window.confirm(
-              `Confirm you already transferred ${formatSettlementMoney(payee.earnings)} to ${payee.name}.`,
-            )) return;
-            void onSettle(payee, entityType, reference.trim());
+          id="quick-settlement-type"
+          value={entityType}
+          onChange={(event) => {
+            setEntityType(event.target.value as SettlementEntityType);
+            setLoadedKey("");
           }}
+          className="min-h-11 rounded-xl border border-[#E2DDD5] bg-white px-3 text-sm text-[#403931]"
         >
-          <label className="sr-only" htmlFor={`reference-${entityType}-${payee.id}`}>UPI or bank transfer reference</label>
-          <input
-            id={`reference-${entityType}-${payee.id}`}
-            value={reference}
-            onChange={(event) => setReference(event.target.value)}
-            required
-            minLength={4}
-            maxLength={100}
-            placeholder="Transfer UTR / reference"
-            className="min-h-10 min-w-0 flex-1 rounded-lg border border-[#E2DDD5] px-3 text-sm outline-none focus:border-[#AF6028]"
-          />
-          <button
-            type="submit"
-            disabled={!canSettle || !payee.payoutDetailsAvailable || payee.earnings <= 0 || loading}
-            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[#302A24] px-3 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <FiCheckCircle /> {loading ? "Recording…" : "Mark transfer paid"}
-          </button>
-        </form>
+          <option value="merchant">Merchant</option>
+          <option value="rider">Rider</option>
+        </select>
+        <label htmlFor="quick-settlement-id" className="sr-only">
+          {entityType === "merchant" ? "Business ID" : "Rider profile ID or User ID"}
+        </label>
+        <input
+          id="quick-settlement-id"
+          value={identifier}
+          onChange={(event) => {
+            setIdentifier(event.target.value);
+            setLoadedKey("");
+          }}
+          placeholder={entityType === "merchant" ? "Enter Business ID" : "Enter Rider profile ID or User ID"}
+          autoComplete="off"
+          className="min-h-11 min-w-0 flex-1 rounded-xl border border-[#E2DDD5] px-4 font-mono text-sm text-[#302A24] outline-none focus:border-[#AF6028]"
+        />
+        <button
+          type="submit"
+          disabled={lookupLoading || !identifier.trim()}
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#302A24] px-5 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"
+        >
+          <FiSearch /> {lookupLoading ? "Fetching…" : "Fetch"}
+        </button>
+      </form>
+
+      {lookupError && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          {lookupError}
+        </div>
       )}
-    </article>
+
+      {selectedPayee?.entityType === "merchant" && (
+        <article className="space-y-4 rounded-2xl border border-[#E8E2D9] p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h4 className="text-lg font-semibold text-[#302A24]">{selectedPayee.name}</h4>
+              <p className="mt-1 text-xs text-[#8B8177]">Business ID: <span className="font-mono">{selectedPayee.entityId}</span></p>
+              <p className="mt-1 text-xs text-[#8B8177]">Owner: {selectedPayee.owner} · {selectedPayee.orderCount} paid and delivered order(s)</p>
+            </div>
+            <span className="rounded-full bg-[#ECF4EE] px-3 py-1 text-xs font-semibold text-[#365343]">0% commission</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <BalanceCard label="Gross item subtotal" amount={selectedPayee.grossSales} />
+            <BalanceCard label="Total settled" amount={selectedPayee.totalSettled} />
+            <BalanceCard label="Pending payout" amount={selectedPayee.pendingPayout} emphasize />
+          </div>
+          <PayoutDetails payee={selectedPayee} />
+          <PayoutControls
+            payee={selectedPayee}
+            entityType="merchant"
+            settlementMethod={settlementMethod}
+            setSettlementMethod={setSettlementMethod}
+            reference={reference}
+            setReference={setReference}
+            referenceIsValid={referenceIsValid}
+            canConfirm={Boolean(canConfirm)}
+            settling={settling}
+            onSubmit={confirmSettlement}
+          />
+        </article>
+      )}
+
+      {selectedPayee?.entityType === "rider" && (
+        <article className="space-y-4 rounded-2xl border border-[#E8E2D9] p-4 sm:p-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h4 className="text-lg font-semibold text-[#302A24]">{selectedPayee.name}</h4>
+              <p className="mt-1 text-xs text-[#8B8177]">Rider User ID: <span className="font-mono">{selectedPayee.userId}</span></p>
+              <p className="mt-1 text-xs text-[#8B8177]">Rider profile ID: <span className="font-mono">{selectedPayee.profileId}</span> · {selectedPayee.phoneNumber}</p>
+              <p className="mt-1 text-xs text-[#8B8177]">{selectedPayee.deliveryCount} paid and delivered non-COD order(s)</p>
+            </div>
+            {selectedPayee.cashFrozen && (
+              <span className="rounded-full bg-red-50 px-3 py-1 text-xs font-semibold text-red-700">Cash frozen</span>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            <BalanceCard label="Non-COD delivery earnings" amount={selectedPayee.earnings} />
+            <BalanceCard label="Total settled" amount={selectedPayee.totalSettled} />
+            <BalanceCard label="Pending rider payout" amount={selectedPayee.pendingPayout} emphasize />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <BalanceCard label="COD cash held by rider" amount={selectedPayee.cashHeld} />
+            <BalanceCard label="COD rider earnings due" amount={selectedPayee.codEarningsDue} />
+          </div>
+          <PayoutDetails payee={selectedPayee} />
+          <div className="space-y-2 rounded-xl bg-[#F8F6F2] p-4 text-sm text-[#403931]">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={settleDeliveryEarnings} disabled={selectedPayee.pendingPayout <= 0} onChange={(event) => setSettleDeliveryEarnings(event.target.checked)} />
+              Settle non-COD delivery payout
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={settleCodCash} disabled={selectedPayee.cashHeld <= 0} onChange={(event) => setSettleCodCash(event.target.checked)} />
+              Settle COD Cash
+            </label>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" checked={settleCodEarnings} disabled={selectedPayee.codEarningsDue <= 0} onChange={(event) => setSettleCodEarnings(event.target.checked)} />
+              Settle Rider Earnings (COD delivery fees)
+            </label>
+            <p className="pt-1 text-xs leading-5 text-[#746C63]">
+              Confirm COD cash only after the office has received it, and COD earnings only after they have been paid to the rider.
+            </p>
+          </div>
+          <PayoutControls
+            payee={selectedPayee}
+            entityType="rider"
+            settlementMethod={settlementMethod}
+            setSettlementMethod={setSettlementMethod}
+            reference={reference}
+            setReference={setReference}
+            referenceIsValid={referenceIsValid}
+            canConfirm={Boolean(canConfirm)}
+            settling={settling}
+            onSubmit={confirmSettlement}
+          />
+        </article>
+      )}
+    </section>
   );
 };
+
+const BalanceCard = ({ label, amount, emphasize = false }: { label: string; amount: number; emphasize?: boolean }) => (
+  <div className={`rounded-xl p-3 ${emphasize ? "bg-[#ECF4EE] text-[#365343]" : "bg-[#F8F6F2] text-[#62594F]"}`}>
+    <p className="text-xs">{label}</p>
+    <p className="mt-1 text-lg font-semibold">{formatSettlementMoney(amount)}</p>
+  </div>
+);
+
+const PayoutDetails = ({ payee }: { payee: QuickSettlementPayee }) => (
+  <div className="rounded-xl bg-[#F8F6F2] p-3 text-xs text-[#62594F]">
+    {payee.accountNumber && payee.ifscCode
+      ? <p><span className="font-semibold">Bank:</span> {payee.accountNumber} · IFSC {payee.ifscCode}</p>
+      : <p>Bank details are not saved.</p>}
+    {payee.upiId
+      ? <p className="mt-1"><span className="font-semibold">UPI:</span> {payee.upiId}</p>
+      : null}
+    {payee.upiQrCode
+      ? <a href={payee.upiQrCode} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 font-semibold text-[#AF6028] underline">
+          View UPI QR code <FiExternalLink />
+        </a>
+      : !payee.upiId
+        ? <p className="mt-1">UPI details are not saved.</p>
+        : null}
+    <p className="mt-2 text-[#8B8177]">Cash via Field Captain does not require saved payout details.</p>
+  </div>
+);
+
+const PayoutControls = ({
+  payee,
+  entityType,
+  settlementMethod,
+  setSettlementMethod,
+  reference,
+  setReference,
+  referenceIsValid,
+  canConfirm,
+  settling,
+  onSubmit,
+}: {
+  payee: QuickSettlementPayee;
+  entityType: SettlementEntityType;
+  settlementMethod: SettlementMethod;
+  setSettlementMethod: (method: SettlementMethod) => void;
+  reference: string;
+  setReference: (reference: string) => void;
+  referenceIsValid: boolean;
+  canConfirm: boolean;
+  settling: boolean;
+  onSubmit: (event: React.FormEvent<HTMLFormElement>) => void;
+}) => (
+  <form onSubmit={onSubmit} className="grid gap-2 sm:grid-cols-[minmax(180px,0.6fr)_minmax(220px,1fr)_auto]">
+    <label htmlFor={`settlement-method-${entityType}`} className="sr-only">Payout method</label>
+    <select
+      id={`settlement-method-${entityType}`}
+      value={settlementMethod}
+      onChange={(event) => setSettlementMethod(event.target.value as SettlementMethod)}
+      className="min-h-11 rounded-xl border border-[#E2DDD5] bg-white px-3 text-sm text-[#403931]"
+    >
+      <option value="cash_via_captain">Cash via Field Captain</option>
+      <option value="bank_transfer" disabled={!payee.accountNumber || !payee.ifscCode}>Bank transfer</option>
+      <option value="upi" disabled={!payee.upiId && !payee.upiQrCode}>UPI</option>
+    </select>
+    <label htmlFor={`settlement-reference-${entityType}`} className="sr-only">Receipt or payout reference</label>
+    <input
+      id={`settlement-reference-${entityType}`}
+      value={reference}
+      onChange={(event) => setReference(event.target.value)}
+      minLength={4}
+      maxLength={100}
+      required
+      placeholder={settlementMethod === "cash_via_captain" ? "Captain receipt / payout reference" : "Transfer UTR / reference"}
+      className="min-h-11 min-w-0 rounded-xl border border-[#E2DDD5] px-3 text-sm outline-none focus:border-[#AF6028]"
+    />
+    <button
+      type="submit"
+      disabled={!canConfirm || !referenceIsValid || settling}
+      className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[#302A24] px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+    >
+      <FiCheckCircle /> {settling ? "Recording…" : "Confirm Settled"}
+    </button>
+  </form>
+);
 
 const OrderLookup = () => {
   const [orderId, setOrderId] = useState("");
