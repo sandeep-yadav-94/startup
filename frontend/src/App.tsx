@@ -18,16 +18,18 @@ import Orders from "./pages/Orders";
 import OrderPage from "./pages/OrderPage";
 import RiderDashboard from "./pages/RiderDashboard";
 import AdminDashboard from "./pages/AdminDashboard";
+import DownloadApp from "./pages/DownloadApp";
 
 const App = () => {
 
   const {user, loading} = useAppData();
+  const isDownloadPage = window.location.pathname === "/download";
 
   if(loading){
     return <h1 className="text-2xl font-bold text-red-500 text-center mt-56">Loading...</h1>
   }
 
-  if(user?.role === "admin"){
+  if(user?.role === "admin" && !isDownloadPage){
     return (
       <BrowserRouter>
         <Routes>
@@ -39,7 +41,7 @@ const App = () => {
     );
   }
 
-  if(user && user.role === "merchant"){
+  if(user && user.role === "merchant" && !isDownloadPage){
     return (
       <>
         <Business />
@@ -49,7 +51,7 @@ const App = () => {
   }
 
 
-  if(user && user.role === "rider"){
+  if(user && user.role === "rider" && !isDownloadPage){
     return (
       <>
         <RiderDashboard />
@@ -69,6 +71,7 @@ const App = () => {
           <Route element={<PublicRoute />}>
             <Route path="/login" element={<Login />} />
           </Route>
+          <Route path="/download" element={<DownloadApp />} />
           <Route element={<ProtectedRoute />}>
             <Route path="/" element={<Home />} />
             <Route path="/orders" element={<Orders />} />

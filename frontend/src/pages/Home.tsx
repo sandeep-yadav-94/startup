@@ -8,6 +8,56 @@ import axios from "axios";
 import BusinessCard from "../components/BusinessCard";
 import { FiArrowRight, FiCompass, FiMapPin, FiRefreshCw, FiSearch, FiShoppingBag } from "react-icons/fi";
 import ServiceList from "../components/ServiceList";
+import { Capacitor } from "@capacitor/core";
+import { motion, useReducedMotion } from "framer-motion";
+import { FaAndroid } from "react-icons/fa";
+import logo from "../assets/logo.png";
+
+const HomeDownloadFooter = () => {
+  const shouldReduceMotion = useReducedMotion();
+
+  return !Capacitor.isNativePlatform() ? (
+    <motion.footer
+      initial={shouldReduceMotion ? false : { opacity: 0, y: 18 }}
+      animate={{ opacity: 1, y: 0 }}
+      className="mx-auto w-full max-w-7xl px-4 pb-8 sm:px-6 lg:px-8"
+    >
+      <motion.div
+        animate={shouldReduceMotion ? undefined : { y: [0, -4, 0] }}
+        transition={shouldReduceMotion ? undefined : { duration: 4, repeat: Infinity, ease: "easeInOut" }}
+        className="relative isolate flex flex-col gap-5 overflow-hidden rounded-3xl border border-[#f1c89e] bg-gradient-to-br from-[#fff8ed] via-white to-[#fff0e7] p-5 shadow-[0_18px_55px_-32px_rgba(178,82,49,0.45)] sm:flex-row sm:items-center sm:justify-between sm:p-7"
+      >
+        <motion.div
+          aria-hidden="true"
+          animate={shouldReduceMotion ? undefined : { opacity: [0.3, 0.65, 0.3], scale: [0.96, 1.04, 0.96] }}
+          transition={shouldReduceMotion ? undefined : { duration: 5, repeat: Infinity, ease: "easeInOut" }}
+          className="pointer-events-none absolute -right-12 -top-20 -z-10 h-56 w-56 rounded-full bg-[#ffcf9a]/50 blur-3xl"
+        />
+        <div className="flex items-center gap-4">
+          <div className="relative shrink-0">
+            <img src={logo} alt="ProneX" className="h-14 w-14 rounded-2xl bg-white p-1.5 shadow-sm sm:h-16 sm:w-16" />
+            <span className="absolute -bottom-2 -right-2 flex h-8 w-8 items-center justify-center rounded-full border-2 border-white bg-[#e9f7e9] text-[#3d994b] shadow-sm">
+              <FaAndroid size={17} aria-hidden="true" />
+            </span>
+          </div>
+          <div>
+            <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#a75237]">ProneX for Android</p>
+            <h2 className="mt-1 text-lg font-semibold leading-snug text-[#302d29] sm:text-xl">
+              Get the ProneX Android App — Faster Orders &amp; Instant Alerts
+            </h2>
+          </div>
+        </div>
+        <Link
+          to="/download"
+          className="group inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-[#b95035] px-5 py-3 text-sm font-bold text-white shadow-[0_8px_24px_-10px_rgba(185,80,53,0.9)] transition duration-200 hover:-translate-y-0.5 hover:bg-[#a6432d] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#a6432d]"
+        >
+          <FaAndroid size={17} aria-hidden="true" />
+          Download App (.APK)
+        </Link>
+      </motion.div>
+    </motion.footer>
+  ) : null;
+};
 
 interface SearchedService extends IServiceList {
   business: IBusiness & { distanceKm: number };
@@ -185,47 +235,54 @@ const Home = () => {
 
   if (loading && !location) {
     return (
-      <div className="flex min-h-[55vh] items-center justify-center bg-[#faf9f6]">
-        <div className="flex items-center gap-3 rounded-2xl border border-[#eee9df] bg-white px-6 py-5 shadow-sm">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#fff1e5] text-[#bd6530]"><FiCompass className="animate-pulse" size={19} /></span>
-          <div>
-            <p className="text-sm font-semibold text-[#302d29]">Finding your place</p>
-            <p className="mt-0.5 text-xs text-[#8a857c]">Checking businesses around you</p>
+      <>
+        <div className="flex min-h-[55vh] items-center justify-center bg-[#faf9f6]">
+          <div className="flex items-center gap-3 rounded-2xl border border-[#eee9df] bg-white px-6 py-5 shadow-sm">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-[#fff1e5] text-[#bd6530]"><FiCompass className="animate-pulse" size={19} /></span>
+            <div>
+              <p className="text-sm font-semibold text-[#302d29]">Finding your place</p>
+              <p className="mt-0.5 text-xs text-[#8a857c]">Checking businesses around you</p>
+            </div>
           </div>
         </div>
-      </div>
+        <HomeDownloadFooter />
+      </>
     );
   }
 
   if (!location) {
     return (
-      <div className="flex min-h-[60vh] items-center justify-center bg-[#faf9f6] px-4 py-10">
-        <div className="w-full max-w-md rounded-3xl border border-[#eee8dd] bg-white p-8 text-center shadow-[0_20px_70px_-45px_rgba(74,54,30,0.28)] sm:p-10">
-          <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#fff2e6] text-[#bd6530]"><FiMapPin size={27} /></span>
-          <p className="mt-6 text-[11px] font-bold tracking-[0.18em] text-[#bd6530]">YOUR NEIGHBOURHOOD, FIRST</p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[#282723]">Let’s find your local spots</h1>
-          <p className="mt-3 text-sm leading-6 text-[#77746d]">
-          {city === "Location permission needed"
-            ? "Please allow location access to find businesses near you."
-            : "Your location is unavailable. Please enable location services and try again."}
-          </p>
-          <button
-            type="button"
-            onClick={() => void refreshLocation()}
-            disabled={loadingLocation}
-            className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#b95035] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_20px_-12px_rgba(185,80,53,0.8)] transition hover:-translate-y-0.5 hover:bg-[#a6432d] disabled:cursor-wait disabled:opacity-60"
-          >
-            <FiRefreshCw className={loadingLocation ? "animate-spin" : ""} size={15} />
-            {loadingLocation ? "Finding your location..." : "Try again"}
-          </button>
+      <>
+        <div className="flex min-h-[60vh] items-center justify-center bg-[#faf9f6] px-4 py-10">
+          <div className="w-full max-w-md rounded-3xl border border-[#eee8dd] bg-white p-8 text-center shadow-[0_20px_70px_-45px_rgba(74,54,30,0.28)] sm:p-10">
+            <span className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[#fff2e6] text-[#bd6530]"><FiMapPin size={27} /></span>
+            <p className="mt-6 text-[11px] font-bold tracking-[0.18em] text-[#bd6530]">YOUR NEIGHBOURHOOD, FIRST</p>
+            <h1 className="mt-2 text-2xl font-semibold tracking-tight text-[#282723]">Let’s find your local spots</h1>
+            <p className="mt-3 text-sm leading-6 text-[#77746d]">
+            {city === "Location permission needed"
+              ? "Please allow location access to find businesses near you."
+              : "Your location is unavailable. Please enable location services and try again."}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshLocation()}
+              disabled={loadingLocation}
+              className="mt-6 inline-flex items-center gap-2 rounded-xl bg-[#b95035] px-5 py-3 text-sm font-semibold text-white shadow-[0_8px_20px_-12px_rgba(185,80,53,0.8)] transition hover:-translate-y-0.5 hover:bg-[#a6432d] disabled:cursor-wait disabled:opacity-60"
+            >
+              <FiRefreshCw className={loadingLocation ? "animate-spin" : ""} size={15} />
+              {loadingLocation ? "Finding your location..." : "Try again"}
+            </button>
+          </div>
         </div>
-      </div>
+        <HomeDownloadFooter />
+      </>
     );
   }
 
   return (
-    <main className="min-h-screen bg-[#faf9f6] text-[#282723]">
-      <div className="mx-auto max-w-7xl px-4 pb-14 pt-5 sm:px-6 sm:pt-8 lg:px-8">
+    <>
+      <main className="min-h-screen bg-[#faf9f6] text-[#282723]">
+        <div className="mx-auto max-w-7xl px-4 pb-14 pt-5 sm:px-6 sm:pt-8 lg:px-8">
         <section className="border-b border-[#e9e4da] pb-6 sm:pb-8">
           <div className="flex flex-wrap items-end justify-between gap-5">
             <div>
@@ -404,8 +461,10 @@ const Home = () => {
             </div>
           )}
         </div>
-      </div>
-    </main>
+        </div>
+      </main>
+      <HomeDownloadFooter />
+    </>
   );
 };
 
